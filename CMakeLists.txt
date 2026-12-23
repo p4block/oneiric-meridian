@@ -40,6 +40,7 @@ target_link_libraries(worlds_runtime PUBLIC landscape Vulkan::Vulkan)
 if(WORLDS_MOBILE)
     target_compile_definitions(landscape PUBLIC WORLDS_MOBILE=1)
     set(shader_options -DWORLDS_MOBILE=1)
+    set(mobile_shaders pigment.frag)
 endif()
 target_compile_options(worlds_runtime PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
 if(ANDROID)
@@ -74,12 +75,12 @@ foreach(shader shadow.vert solid.vert solid.frag ground.vert ground.frag glow.ve
                flora.vert flora.frag screen.vert atmosphere.frag finish.frag
                afterimage.vert afterimage.frag floodplain.frag
                festival.vert festival.frag powder.frag meridian.vert meridian.frag azure.frag
-               vespers.vert vespers.frag waste.vert tempest.frag)
+               vespers.vert vespers.frag waste.vert tempest.frag ${mobile_shaders})
     set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}")
     set(generated "${CMAKE_CURRENT_BINARY_DIR}/${shader}.inc")
     add_custom_command(OUTPUT "${generated}"
         COMMAND Vulkan::glslc ${shader_options} --target-env=vulkan1.1 --target-spv=spv1.3 -O -mfmt=c "${source}" -o "${generated}"
-        DEPENDS "${source}" shaders/common.glsl shaders/mesh_limits.h shaders/land.glsl shaders/resolve.glsl shaders/ink.glsl shaders/vespers.glsl
+        DEPENDS "${source}" shaders/common.glsl shaders/mesh_limits.h shaders/land.glsl shaders/resolve.glsl shaders/ink.glsl shaders/vespers.glsl shaders/pigment.glsl
         VERBATIM)
     target_sources(worlds_runtime PRIVATE "${generated}")
 endforeach()

@@ -185,6 +185,23 @@ void controls() {
     }
     controls.sample({},true);
     require(controls.sample(s,true).world,"Controls failed to resume");
+
+    // The pause guide consumes the recenter click to toggle stats. Holding
+    // that click through resume must not also recenter the player.
+    s={};
+    s.guide=true;
+    require(controls.sample(s,true).guide,"Missing guide click");
+    controls.sample({},false);
+    controls.sample({},true);
+    s.guide=false;
+    s.center=true;
+    require(controls.sample(s,true).center,"Missing stats click");
+    require(!controls.sample(s,true).center,"Held stats click repeated");
+    controls.sample({},false);
+    controls.sample(s,true);
+    require(!controls.sample(s,true).center,"Held stats click recentered after resume");
+    controls.sample({},true);
+    require(controls.sample(s,true).center,"Recenter did not rearm");
 }
 void budget() {
     HeadsetRate rate;

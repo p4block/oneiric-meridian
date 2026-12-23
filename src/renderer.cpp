@@ -81,6 +81,11 @@ constexpr uint32_t festivalFS[] =
 constexpr uint32_t powderFS[] =
 #include "powder.frag.inc"
 ;
+#ifdef WORLDS_MOBILE
+constexpr uint32_t pigmentFS[] =
+#include "pigment.frag.inc"
+;
+#endif
 constexpr uint32_t meridianVS[] =
 #include "meridian.vert.inc"
 ;
@@ -111,6 +116,7 @@ constexpr VkFormat sceneFormat=VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat historyFormat=VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat depthFormat=VK_FORMAT_D32_SFLOAT;
 constexpr uint32_t framesPerEye=2;
+constexpr uint32_t samplerCount=mobileGraphics ? 14 : 13;
 constexpr uint32_t shadowSize=mobileGraphics ? 1536 : 4096;
 
 void check(VkResult result,const char* operation) {
@@ -286,6 +292,9 @@ struct Renderer::State {
     struct Pass { VkFormat color; bool depth; VkRenderPass handle; };
     std::vector<Pass> passes;
     VkPipeline shadowPipeline{},solid{},ground{},waste{},flora{},glow{},atmosphere{},finishPass{};
+    VkPipeline pigmentPass{};
+    Image powderLayer{};
+    VkExtent2D powderSize{};
     VkSampler comparator{},linear{},repeat{},nearest{},anisotropic{};
     VkExtent2D extent{},sceneSize{},capacity{},shadowExtent{};
     Resolution resolution;
@@ -513,7 +522,7 @@ void Renderer::State::setupFrames() {
     pc.queueFamilyIndex=family;
     pc.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     VK_CHECK(vkCreateCommandPool(device,&pc,nullptr,&pool));
-    std::array<VkDescriptorSetLayoutBinding,14> bindings{};
+    std::array<VkDescriptorSetLayoutBinding,samplerCount+1> bindings{};
     for(uint32_t i=0;i<bindings.size();++i) {
         auto type=i==0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[i]={i,type,1,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
@@ -529,7 +538,7 @@ void Renderer::State::setupFrames() {
     const uint32_t frameCount=framesPerEye*(stereo ? 2 : 1);
     frames.resize(frameCount);
     VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,frameCount},
-                                 {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,frameCount*13}};
+                                 {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,frameCount*samplerCount}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets=frameCount;
     dp.poolSizeCount=2;
@@ -704,9 +713,17 @@ void Renderer::State::upload() {
 }
 
 void Renderer::State::updateSets() {
+    // Keep the cost of the volume independent of the scene scale. The two
+    // eyes reuse the scratch image in submission order, just like depth.
+    if(pigmentPass && !powderLayer.handle) {
+        powderSize=scaledExtent(std::min(1.f,128.f/std::max(extent.width,extent.height)));
+        powderLayer=image({powderSize.width,powderSize.height,1},historyFormat,
+                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+        framebuffer(powderLayer,powderSize,historyFormat);
+    }
     for(uint32_t i=0;i<frames.size();++i) {
         VkDescriptorBufferInfo uniform{frames[i].uniform.handle,0,sizeof(FrameUniforms)};
-        std::array<VkDescriptorImageInfo,13> images{};
+        std::array<VkDescriptorImageInfo,samplerCount> images{};
         auto add=[&](int binding,Image& img,VkSampler sm) {
             images[binding-1]={sm,img.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         };
@@ -724,7 +741,8 @@ void Renderer::State::updateSets() {
         add(11,shadowMap,comparator);
         add(12,detailMap,meadow() ? linear : repeat);
         add(13,festival() || vespers() ? pigments : clouds,vespers() ? anisotropic : linear);
-        std::array<VkWriteDescriptorSet,14> writes{};
+        if constexpr(mobileGraphics) add(14,pigmentPass ? powderLayer : detailMap,nearest);
+        std::array<VkWriteDescriptorSet,samplerCount+1> writes{};
         for(uint32_t b=0;b<writes.size();++b) {
             auto& w=writes[b];
             w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -885,6 +903,9 @@ void Renderer::State::buildPipelines(){
         atmosphere=pipeline(spv::screenVS,spv::azureFS,historyFormat,false,false);
     } else if(festival()) {
         solid=pipeline(spv::festivalVS,spv::festivalFS,sceneFormat,true,false,attrs,sizeof(Vertex));
+#ifdef WORLDS_MOBILE
+        pigmentPass=pipeline(spv::screenVS,spv::pigmentFS,historyFormat,false,false);
+#endif
         atmosphere=pipeline(spv::screenVS,spv::powderFS,historyFormat,false,false);
     } else if(flooded()) {
         solid=pipeline(spv::afterimageVS,spv::afterimageFS,sceneFormat,true,false,attrs,sizeof(Vertex));
@@ -902,6 +923,7 @@ void Renderer::State::releaseTargets() {
     outputs.clear();
     color.destroy(device);
     depth.destroy(device);
+    powderLayer.destroy(device);
     for(auto& frame:frames) frame.history.destroy(device);
     readback.destroy(device);
     if(swapchain) vkDestroySwapchainKHR(device,swapchain,nullptr);
@@ -1234,6 +1256,13 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
     if(shadowsDirty) { castShadows(cmd); shadowsDirty=false; }
     renderScene(cmd,camera);
     if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,1);
+    if(pigmentPass) {
+        beginPass(cmd,powderSize,powderLayer);
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pigmentPass);
+        vkCmdDraw(cmd,3,1,0,0);
+        vkCmdEndRenderPass(cmd);
+        transition(cmd,powderLayer,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     transition(cmd,frames[i^1].history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     beginPass(cmd,sceneSize,frame.history);
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,atmosphere);
@@ -1308,7 +1337,9 @@ void Renderer::State::releaseWorld() {
     vkDestroyPipeline(device,solid,nullptr);
     vkDestroyPipeline(device,waste,nullptr);
     vkDestroyPipeline(device,atmosphere,nullptr);
-    solid=waste=atmosphere=VK_NULL_HANDLE;
+    vkDestroyPipeline(device,pigmentPass,nullptr);
+    solid=waste=atmosphere=pigmentPass=VK_NULL_HANDLE;
+    powderLayer.destroy(device);
     for(auto* b : {&solidVertices,&solidIndices,&sparks}) b->destroy(device);
     for(auto* img : {&elevation,&detailMap,&relief,&rockMap,&panelMap,&clouds,&pigments}) img->destroy(device);
 }
