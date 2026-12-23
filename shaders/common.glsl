@@ -1,0 +1,75 @@
+#ifndef COMMON_GLSL
+#define COMMON_GLSL
+layout(std140, set=0, binding=0) uniform Frame {
+    mat4 clip;
+    mat4 lastClip;
+    vec4 eyeTime;
+    vec4 rightTanX;
+    vec4 upTanY;
+    vec4 forwardShift;
+    vec4 resolution; // scene pixels, output pixels
+    vec4 options;    // history weight, grain strength, sharpening, sRGB surface
+    vec4 jitter;     // current jitter in NDC, frame number and horizontal shift
+    vec4 activeArea; // Current and previous viewport fractions
+    vec4 uiRect,uiEffects;
+    mat4 lightClip;
+    vec4 sun; // XYZ direction and environment index
+    vec4 ripples[8]; // World-space XZ, start time, strength.
+    vec4 carHeights,gateOffsets;
+    vec4 cylinder; // Radius and circumference in metres, zero for flat worlds.
+    vec4 panelRight,panelUp,panelForward;
+} cam;
+layout(binding=1) uniform sampler2D elevations;
+layout(binding=2) uniform sampler2D relief;
+layout(binding=3) uniform sampler2D rocks;
+layout(binding=5) uniform sampler3D vapour;
+layout(binding=11) uniform sampler2DShadow shade;
+float sunVisibility(vec3 position,vec3 normal) {
+    vec3 st=(cam.lightClip*vec4(position+normal*.19,1.)).xyz;
+    st.xy=st.xy*.5+.5;
+    st.z+=.000127;
+    return textureLod(shade,st,0.);
+}
+
+#define eye cam.eyeTime.xyz
+#define time cam.eyeTime.w
+#define right cam.rightTanX.xyz
+#define up cam.upTanY.xyz
+#define forward cam.forwardShift.xyz
+
+float sat(float v){return clamp(v,0.,1.);}
+float sq(float v){return v*v;}
+float hash12(vec2 p) {
+    vec3 q=fract(vec3(p.xyx)*vec3(.1031,.103,.0973));
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+vec3 hash32(vec2 p){
+    vec3 p3=fract(p.xyx*vec3(.1031,.1030,.0973));
+    p3+=dot(p3,p3.yxz+33.33);
+    return fract((p3.xxy+p3.yzz)*p3.zyx);
+}
+vec3 viewRay(vec2 screen) {
+    vec2 p=screen*2.-1.-cam.jitter.xy;
+    return forward+right*(cam.rightTanX.w*(p.x-cam.jitter.w))+up*(cam.upTanY.w*(cam.forwardShift.w-p.y));
+}
+// Seed the march from the unjittered world ray so corresponding rays
+// in asymmetric eye projections sample the same part of each interval.
+float volumeJitter(vec2 screen) {
+    if(cam.options.x<=0.) return .5;
+    vec3 cell=floor(normalize(viewRay(screen+cam.jitter.xy*.5))*1024.);
+    return fract(hash12(cell.xy+cell.z*vec2(.31,.77))+cam.jitter.z*.618034);
+}
+vec4 project(vec3 p){
+    vec4 pos=cam.clip*vec4(p,1.);
+    pos.xy+=cam.jitter.xy*pos.w;
+    return pos;
+}
+// Arc length to the observer's tangent coordinates. The half-angle
+// identity preserves centimetre differences near the ground.
+vec3 curvedPosition(vec3 p) {
+    float r=cam.cylinder.x;
+    float a=(p.x-eye.x)/r;
+    return vec3(eye.x+(r-p.y)*sin(a),p.y+2.*(r-p.y)*sq(sin(.5*a)),p.z);
+}
+#endif

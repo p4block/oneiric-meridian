@@ -1,0 +1,4 @@
+/build*/
+/captures/
+.cache/
+compile_commands.json

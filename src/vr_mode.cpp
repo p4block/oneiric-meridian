@@ -1,0 +1,238 @@
+#include "audio.hpp"
+#include "interface.hpp"
+#include "openxr.hpp"
+#include "options.hpp"
+
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <format>
+#include <future>
+#include <iostream>
+#include <stdexcept>
+
+namespace worlds {
+namespace {
+struct Bookmark {
+    Pilot pilot;
+    float time;
+    size_t view;
+};
+
+struct Events {
+    Events() {
+        SDL_SetAppMetadata("Worlds","0.1.0","org.worlds.visualizer");
+        SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"pipewire,pulseaudio,alsa",SDL_HINT_DEFAULT);
+        if(!SDL_Init(SDL_INIT_EVENTS)) throw std::runtime_error(SDL_GetError());
+    }
+    ~Events(){ SDL_Quit(); }
+    bool quit() {
+        SDL_Event event;
+        while(SDL_PollEvent(&event)) if(event.type==SDL_EVENT_QUIT) return true;
+        return false;
+    }
+};
+} // namespace
+
+void runVR(const Options& options,World& world,Pilot& pilot) {
+    Events events;
+    OpenXR headset;
+    headset.initialize();
+    Renderer renderer(nullptr,world,options.graphics,&headset);
+    Ambience audio;
+    if(!options.mute) audio.start();
+
+    using namespace std::chrono_literals;
+    using Clock=std::chrono::steady_clock;
+    const auto worlds=catalog();
+    size_t current=size_t(options.world-worlds.data()),view=options.view;
+    std::vector<std::optional<Bookmark>> bookmarks(worlds.size());
+    std::future<World> loading;
+    size_t destination=0;
+    bool nextView=false;
+    TrackingRig rig;
+    VRControls controls;
+    HeadsetRate rate;
+    Interface ui;
+    Display display{};
+    display.stats=options.stats;
+    display.paused=options.guide;
+    int frames=0,station=0,counter=0;
+    auto first=Clock::now(),sampleTime=first,lastFrame=first;
+    XrTime lastPrediction=0;
+    float sceneTime=options.startTime,fade=0,quitProgress=0;
+    double now=0;
+    bool quit=false;
+    auto invalidate=[&] {
+        rig.reset();
+        renderer.resetHistory();
+        controls.sample({},false);
+        lastPrediction=0;
+        station=0;
+        quitProgress=0;
+    };
+    auto notify=[&](std::string message) {
+        std::cout<<"VR | "<<message<<'\n';
+        ui.notify(std::move(message),now);
+    };
+    std::cout<<"VR | "<<worlds[current].name<<" | Click the left stick for controls.\n"<<std::flush;
+    for(;;) {
+        quit|=events.quit();
+        auto status=headset.poll(quit);
+        if(status==OpenXR::Status::Exit) break;
+        if(status==OpenXR::Status::Idle) {
+            audio.update(world,pilot,0);
+            invalidate();
+            SDL_Delay(10);
+            continue;
+        }
+        auto frame=headset.beginFrame();
+        if(!frame.render) {
+            headset.endFrame(false);
+            audio.update(world,pilot,0);
+            invalidate();
+            continue;
+        }
+        if(frame.rebase) invalidate();
+        if(display.layout!=frame.layout) {
+            display.layout=frame.layout;
+            controls.sample({},false);
+            ui.invalidate();
+        }
+        if(rate.observe(frame.interval,frame.displayHz)) {
+            // Budget about 80% of a display interval for both eyes. Leave
+            // time for compositing and streaming. OpenXR alone paces us.
+            renderer.setTarget(rate.hz()*1.17f);
+            std::cout<<"VR | Display "<<rate.hz()<<" Hz\n"<<std::flush;
+        }
+        // Advance simulation once per predicted display interval. Never
+        // simulate elapsed time spent in the system menu or loading a world.
+        float dt=lastPrediction ? std::clamp(float(frame.predicted-lastPrediction)*1e-9f,0.f,.05f) : 0.f;
+        lastPrediction=frame.predicted;
+        now+=dt;
+        bool changing=nextView || loading.valid();
+        auto cmd=controls.sample(frame.controls,frame.focused && !changing);
+        if(cmd.guide) {
+            display.paused=!display.paused;
+            quitProgress=0;
+            ui.invalidate();
+            pilot.velocity={};
+            pilot.jumpQueue=0;
+            controls.sample({},false);
+        }
+        if(!frame.focused) {
+            pilot.velocity={};
+            pilot.jumpQueue=0;
+        }
+        if(display.paused) {
+            bool held=frame.layout==ControllerLayout::Simple ? frame.controls.view && frame.controls.world :
+                                                              frame.controls.slow>.8f && frame.controls.boost>.8f;
+            if(frame.focused && held)
+                quitProgress=saturate(quitProgress+dt/1.2f);
+            else quitProgress=0;
+            quit|=quitProgress>=1;
+        }
+        bool playing=frame.focused && !display.paused && !changing;
+        if(cmd.center && playing) {
+            pilot.yaw=glm::radians(world.views[view].yaw);
+            pilot.velocity={};
+            rig.reset();
+            renderer.resetHistory();
+            notify("Recentered");
+        }
+        if(playing && cmd.snap) renderer.resetHistory();
+        rig.track(pilot,frame.views,playing ? cmd.snap : 0.f);
+        if(playing && (cmd.view || cmd.world)) {
+            if(cmd.world) {
+                destination=(current+1)%worlds.size();
+                loading=std::async(std::launch::async,[spec=worlds[destination]]{return createWorld(spec);});
+            } else nextView=true;
+            playing=false;
+            changing=true;
+        }
+        if(playing) {
+            if(cmd.fly) {
+                pilot.toggleFlight();
+                notify(pilot.flying ? "Flight" : "Walking");
+            }
+            if(cmd.speedStep) {
+                pilot.flightSpeed=std::clamp(pilot.flightSpeed*exp2f(cmd.speedStep*.5f),1.f,80.f);
+                notify(std::format("Flight    /    {:.1f} m/s",pilot.flightSpeed));
+            }
+            cmd.motion.jump=cmd.use && !pilot.flying && !pilot.useLift(world);
+            if(pilot.flying) cmd.motion=rig.flightInput(cmd.motion);
+            bool grounded=pilot.grounded;
+            int before=pilot.footsteps;
+            pilot.advance(world,cmd.motion,dt);
+            int lift=pilot.liftHere(world);
+            if(lift && lift!=station) notify(lift>0 ? "A    /    Ride up" : "A    /    Ride down");
+            station=lift;
+            sceneTime+=dt;
+            if((pilot.footsteps!=before || (!grounded && pilot.grounded)) && world.inWater(pilot.eye)) {
+                vec3 foot=pilot.eye+pilot.camera().right*(pilot.footsteps%2?.13f:-.13f);
+                renderer.ripple(xz(foot),sceneTime);
+            }
+        }
+
+        fade=saturate(fade+(changing ? 7.f : -4.5f)*dt);
+        audio.update(world,pilot,frame.focused ? options.volume*(1.f-fade)*(display.paused?.16f:1.f) : 0.f);
+        display.speed=display.paused ? pilot.flightSpeed : glm::length(pilot.velocity);
+        display.actualScale=renderer.activeScale();
+        display.gpu=renderer.timings();
+        auto overlay=ui.headset(world,worlds[current],display,now,quitProgress);
+        auto cameras=rig.cameras(pilot,frame.views);
+        auto images=headset.acquire();
+        renderer.drawStereo(cameras,images,sceneTime,overlay,fade);
+        headset.endFrame(true);
+
+        lastFrame=Clock::now();
+        if(++frames==1) {
+            first=sampleTime=lastFrame;
+            std::cout<<std::format("VR | Eye separation {:.1f} mm\n",
+                    1000*glm::length(frame.views[1].position-frame.views[0].position))<<std::flush;
+        } else ++counter;
+        double span=std::chrono::duration<double>(lastFrame-sampleTime).count();
+        if(span>=.5) {
+            display.fps=float(counter/span);
+            sampleTime=lastFrame;
+            counter=0;
+        }
+        if(options.frames && frames>=options.frames) quit=true;
+
+        // Only replace GPU resources after submitting a fully faded frame.
+        if(fade>=1 && (nextView || (loading.valid() && loading.wait_for(0s)==std::future_status::ready))) {
+            if(nextView) {
+                nextView=false;
+                view=(view+1)%world.views.size();
+                pilot.reset(world,view);
+                notify(std::string(world.views[view].name));
+            } else {
+                bookmarks[current]=Bookmark{pilot,sceneTime,view};
+                current=destination;
+                world=loading.get();
+                renderer.setWorld(world);
+                if(auto& mark=bookmarks[current]) {
+                    pilot=mark->pilot;
+                    pilot.velocity={};
+                    pilot.jumpQueue=0;
+                    sceneTime=mark->time;
+                    view=mark->view;
+                } else {
+                    view=0;
+                    pilot.reset(world,view);
+                    sceneTime=options.startTime;
+                }
+                notify(std::string(worlds[current].name));
+            }
+            invalidate();
+        }
+    }
+    renderer.finish();
+    if(frames>2) {
+        double seconds=std::chrono::duration<double>(lastFrame-first).count();
+        std::cout<<std::format("VR | {} stereo frames | {:.1f} fps | last GPU pair {:.2f} ms at {:.0f}%\n",
+                               frames,(frames-1)/seconds,renderer.timings().totalMs(),renderer.activeScale()*100);
+    }
+}
+} // namespace worlds
