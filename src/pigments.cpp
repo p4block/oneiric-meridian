@@ -1,9 +1,9 @@
 #include "world.hpp"
+#include "workers.hpp"
 #include <glm/gtc/packing.hpp>
 
 #include <algorithm>
 #include <cmath>
-#include <thread>
 
 namespace worlds {
 namespace {
@@ -185,40 +185,36 @@ void lightStreets(Texels& volume,const World& world) {
 PowderField makePigments(const World& world) {
     Texels map(width,height,depth);
     const auto puffs=powderBanks(world.seed+621);
-    int threads=std::clamp(int(std::thread::hardware_concurrency()/2),1,8);
-    {
-        std::vector<std::jthread> pool;
-        for(int i=0;i<threads;++i) pool.emplace_back([&,i]{
-            std::vector<vec4> slice(width*height);
-            for(int z=i;z<depth;z+=threads){
-                std::fill(slice.begin(),slice.end(),vec4(0));
-                for(auto& cloud:puffs) {
-                    const auto c=cloud.center,r=cloud.invRadius;
-                    float zFalloff=1.f-square((z+.5f-c.z)*r.z);
-                    if(zFalloff<=0) continue;
-                    int x0=std::max(0,int(c.x-1.f/r.x)),x1=std::min(width,int(c.x+1.f/r.x+1));
-                    int y0=std::max(0,int(c.y-1.f/r.y)),y1=std::min(height,int(c.y+1.f/r.y+1));
-                    for(int y=y0;y<y1;++y) {
-                        float h=(y+.5f-c.y)*r.y;
-                        float falloff=zFalloff-h*h;
-                        if(falloff<=0) continue;
-                        vec4 pigment(cloud.color*(1.f+.17f*h),1);
-                        for(int x=x0;x<x1;++x) {
-                            float density=falloff-square((x+.5f-c.x)*r.x);
-                            if(density>0) slice[y*width+x]+=pigment*(density*density*cloud.density);
-                        }
+    parallelSlices([&](int i,int threads) {
+        std::vector<vec4> slice(width*height);
+        for(int z=i;z<depth;z+=threads){
+            std::fill(slice.begin(),slice.end(),vec4(0));
+            for(auto& cloud:puffs) {
+                const auto c=cloud.center,r=cloud.invRadius;
+                float zFalloff=1.f-square((z+.5f-c.z)*r.z);
+                if(zFalloff<=0) continue;
+                int x0=std::max(0,int(c.x-1.f/r.x)),x1=std::min(width,int(c.x+1.f/r.x+1));
+                int y0=std::max(0,int(c.y-1.f/r.y)),y1=std::min(height,int(c.y+1.f/r.y+1));
+                for(int y=y0;y<y1;++y) {
+                    float h=(y+.5f-c.y)*r.y;
+                    float falloff=zFalloff-h*h;
+                    if(falloff<=0) continue;
+                    vec4 pigment(cloud.color*(1.f+.17f*h),1);
+                    for(int x=x0;x<x1;++x) {
+                        float density=falloff-square((x+.5f-c.x)*r.x);
+                        if(density>0) slice[y*width+x]+=pigment*(density*density*cloud.density);
                     }
                 }
-                for(int y=0;y<height;++y) for(int x=0;x<width;++x) {
-                    auto f=slice[y*width+x];
-                    if(f.w<.001f) continue;
-                    // Store saturated colour independently of extinction so
-                    // that a thin edge retains the local pigment hue.
-                    map.at(x,y,z)=glm::packUnorm4x8(vec4(vec3(f)/f.w,1.f-expf(-f.w)));
-                }
             }
-        });
-    }
+            for(int y=0;y<height;++y) for(int x=0;x<width;++x) {
+                auto f=slice[y*width+x];
+                if(f.w<.001f) continue;
+                // Store saturated colour independently of extinction so
+                // that a thin edge retains the local pigment hue.
+                map.at(x,y,z)=glm::packUnorm4x8(vec4(vec3(f)/f.w,1.f-expf(-f.w)));
+            }
+        }
+    });
     auto steps=clearance(map);
     lightStreets(steps,world);
     return {std::move(map),std::move(steps)};

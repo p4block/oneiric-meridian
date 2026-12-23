@@ -1,5 +1,9 @@
 #include "interface.hpp"
+#ifdef __ANDROID__
+#include "painter.hpp"
+#else
 #include <cairo/cairo.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -22,6 +26,9 @@ constexpr const Palette& palette(Environment environment) {
 
 // Rasterise small UI surfaces only on a change. The world and lens effects
 // stay on the GPU and there is no UI texture transfer during normal play.
+#ifdef __ANDROID__
+using android::Painter;
+#else
 struct Painter {
     cairo_surface_t* surface;
     cairo_t* ctx;
@@ -72,6 +79,7 @@ struct Painter {
 float uiScale(const Display& d){
     return std::clamp(float(d.height)/1050.f,.85f,2.1f);
 }
+#endif
 } // namespace
 
 void Interface::notify(std::string what,double now) {
@@ -79,6 +87,7 @@ void Interface::notify(std::string what,double now) {
     expires=now+1.75;
     dirty=true;
 }
+#ifndef __ANDROID__
 Action Interface::at(int x,int y) const {
     for(const auto& hit:targets) {
         auto r=hit.rect;
@@ -222,6 +231,7 @@ const Overlay* Interface::draw(const World& world,const WorldSpec& spec,const Di
     dirty=false;
     return &overlay;
 }
+#endif
 const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const Display& d,
                                   double now,float quitProgress) {
     const auto& [ivory,muted,accent,ink]=palette(world.environment);

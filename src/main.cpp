@@ -3,6 +3,9 @@
 #include "frame_pacer.hpp"
 #include "interface.hpp"
 #include "options.hpp"
+#ifdef WORLDS_OPENXR
+#include "openxr.hpp"
+#endif
 #include "renderer.hpp"
 
 #include <SDL3/SDL.h>
@@ -267,13 +270,13 @@ std::string filename() {
 }
 
 struct SDLSession {
-    SDLSession() {
+    explicit SDLSession(bool video=true) {
         SDL_SetAppMetadata(appName,"0.1.0",appId);
         if(SDL_getenv("WAYLAND_DISPLAY"))
             SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER,"wayland,x11",SDL_HINT_DEFAULT);
         SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"pipewire,pulseaudio,alsa",SDL_HINT_DEFAULT);
-        if(!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(std::string("SDL video failed: ")+SDL_GetError());
-        std::cout<<"Video | "<<SDL_GetCurrentVideoDriver()<<"\n";
+        if(!SDL_Init(video ? SDL_INIT_VIDEO : SDL_INIT_EVENTS)) throw std::runtime_error(SDL_GetError());
+        if(video) std::cout<<"Video | "<<SDL_GetCurrentVideoDriver()<<"\n";
     }
     ~SDLSession(){ SDL_Quit(); }
 };
@@ -569,7 +572,14 @@ int main(int argc,char** argv) {
         setView(world,*options,pilot);
 #ifdef WORLDS_OPENXR
         if(options->vr) {
-            runVR(*options,world,pilot);
+            SDLSession events(false);
+            OpenXR headset;
+            headset.initialize();
+            runVR(*options,world,pilot,headset,[]{
+                SDL_Event event;
+                while(SDL_PollEvent(&event)) if(event.type==SDL_EVENT_QUIT) return AppState::Quit;
+                return AppState::Running;
+            });
             return 0;
         }
 #endif

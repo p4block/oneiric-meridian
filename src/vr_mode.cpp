@@ -1,17 +1,15 @@
-#include "application.hpp"
 #include "audio.hpp"
 #include "interface.hpp"
 #include "openxr.hpp"
 #include "options.hpp"
 
-#include <SDL3/SDL.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <format>
 #include <future>
 #include <iostream>
-#include <stdexcept>
+#include <thread>
 
 namespace worlds {
 namespace {
@@ -20,26 +18,9 @@ struct Bookmark {
     float time;
     size_t view;
 };
-
-struct Events {
-    Events() {
-        SDL_SetAppMetadata(appName,"0.1.0",appId);
-        SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"pipewire,pulseaudio,alsa",SDL_HINT_DEFAULT);
-        if(!SDL_Init(SDL_INIT_EVENTS)) throw std::runtime_error(SDL_GetError());
-    }
-    ~Events(){ SDL_Quit(); }
-    bool quit() {
-        SDL_Event event;
-        while(SDL_PollEvent(&event)) if(event.type==SDL_EVENT_QUIT) return true;
-        return false;
-    }
-};
 } // namespace
 
-void runVR(const Options& options,World& world,Pilot& pilot) {
-    Events events;
-    OpenXR headset;
-    headset.initialize();
+void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,const std::function<AppState()>& poll) {
     Renderer renderer(nullptr,world,options.graphics,&headset);
     Ambience audio;
     if(!options.mute) audio.start();
@@ -79,17 +60,21 @@ void runVR(const Options& options,World& world,Pilot& pilot) {
     };
     std::cout<<"VR | "<<worlds[current].name<<" | Click the left stick for controls.\n"<<std::flush;
     for(;;) {
-        quit|=events.quit();
+        auto app=poll();
+        if(app==AppState::Destroyed) break;
+        quit|=app==AppState::Quit;
         auto status=headset.poll(quit);
         if(status==OpenXR::Status::Exit) break;
         if(status==OpenXR::Status::Idle) {
             audio.update(world,pilot,0);
             invalidate();
-            SDL_Delay(10);
+            std::this_thread::sleep_for(10ms);
             continue;
         }
         auto frame=headset.beginFrame();
-        if(!frame.render) {
+        // Keep meeting the runtime's frame contract while Android is
+        // paused. Discard elapsed time and require neutral controls on return.
+        if(!frame.render || app==AppState::Paused) {
             headset.endFrame(false);
             audio.update(world,pilot,0);
             invalidate();

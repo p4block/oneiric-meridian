@@ -5,9 +5,11 @@
 #include "stereo_display.hpp"
 
 #include <vulkan/vulkan.h>
+#ifndef __ANDROID__
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <png.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -244,6 +246,7 @@ float halton(int i,int base) {
     return result;
 }
 
+#ifndef __ANDROID__
 void saveFrame(const std::string& path, void* pixels, VkFormat format,VkExtent2D extent) {
     auto parent=std::filesystem::path(path).parent_path();
     if(!parent.empty()) std::filesystem::create_directories(parent);
@@ -257,6 +260,7 @@ void saveFrame(const std::string& path, void* pixels, VkFormat format,VkExtent2D
         throw std::runtime_error("PNG write failed for "+path+" ("+out.message+")");
     std::cout<<"Saved "<<path<<" ("<<extent.width<<"x"<<extent.height<<")\n";
 }
+#endif
 } // namespace
 
 struct Renderer::State {
@@ -341,17 +345,18 @@ struct Renderer::State {
 };
 
 void Renderer::State::connect(){
-    uint32_t extCount=0;
-    auto extensions=window ? SDL_Vulkan_GetInstanceExtensions(&extCount) : nullptr;
-    if (window && !extensions) throw std::runtime_error(SDL_GetError());
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName=appName;
     app.applicationVersion=VK_MAKE_VERSION(0,1,0);
     app.apiVersion=stereo ? stereo->apiVersion : VK_API_VERSION_1_1;
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo=&app;
-    info.ppEnabledExtensionNames=extensions;
-    info.enabledExtensionCount=extCount;
+#ifndef __ANDROID__
+    if(window) {
+        info.ppEnabledExtensionNames=SDL_Vulkan_GetInstanceExtensions(&info.enabledExtensionCount);
+        if(!info.ppEnabledExtensionNames) throw std::runtime_error(SDL_GetError());
+    }
+#endif
     const char* validation="VK_LAYER_KHRONOS_validation";
     if(config.validation){
         info.enabledLayerCount=1;
@@ -359,8 +364,10 @@ void Renderer::State::connect(){
     }
     if(stereo) VK_CHECK(stereo->createInstance(info,instance));
     else VK_CHECK(vkCreateInstance(&info,nullptr,&instance));
+#ifndef __ANDROID__
     if(window && !SDL_Vulkan_CreateSurface(window,instance,nullptr,&surface))
         throw std::runtime_error(SDL_GetError());
+#endif
     uint32_t count=0;
     VK_CHECK(vkEnumeratePhysicalDevices(instance,&count,nullptr));
     std::vector<VkPhysicalDevice> devices(count);
@@ -1258,7 +1265,9 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
     if(pixels || !capture.empty()) {
         if(canCapture) {
             VK_CHECK(vkWaitForFences(device,1,&frame.ready,true,UINT64_MAX));
+#ifndef __ANDROID__
             if(!capture.empty()) saveFrame(capture,readback.mapped,outputFormat,extent);
+#endif
         } else std::cerr<<"This surface does not support screenshots. Use --capture for an offscreen render.\n";
     }
     return true;
@@ -1306,7 +1315,9 @@ Renderer::State::~State(){
         for(auto pass:passes) vkDestroyRenderPass(device,pass.handle,nullptr);
         vkDestroyDevice(device,nullptr);
     }
+#ifndef __ANDROID__
     if(surface) SDL_Vulkan_DestroySurface(instance,surface,nullptr);
+#endif
     if(instance) vkDestroyInstance(instance,nullptr);
 }
 

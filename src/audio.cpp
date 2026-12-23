@@ -1,11 +1,47 @@
 #include "audio.hpp"
 
+#ifndef __ANDROID__
 #include <SDL3/SDL.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 
 namespace worlds {
+#ifdef __ANDROID__
+bool Ambience::start() {
+    AAudioStreamBuilder* builder{};
+    auto result=AAudio_createStreamBuilder(&builder);
+    if(result==AAUDIO_OK) {
+        AAudioStreamBuilder_setDirection(builder,AAUDIO_DIRECTION_OUTPUT);
+        AAudioStreamBuilder_setChannelCount(builder,2);
+        AAudioStreamBuilder_setSampleRate(builder,rate);
+        AAudioStreamBuilder_setFormat(builder,AAUDIO_FORMAT_PCM_FLOAT);
+        AAudioStreamBuilder_setUsage(builder,AAUDIO_USAGE_GAME);
+        AAudioStreamBuilder_setDataCallback(builder,[](AAudioStream*,void* user,void* out,int32_t frames) -> aaudio_data_callback_result_t {
+            static_cast<Ambience*>(user)->render({static_cast<float*>(out),size_t(frames)*2});
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        },this);
+        result=AAudioStreamBuilder_openStream(builder,&stream);
+        AAudioStreamBuilder_delete(builder);
+    }
+    if(result==AAUDIO_OK) result=AAudioStream_requestStart(stream);
+    if(result!=AAUDIO_OK) {
+        std::cerr<<"Audio unavailable | "<<AAudio_convertResultToText(result)<<"\n";
+        if(stream) AAudioStream_close(stream);
+        stream=nullptr;
+        return false;
+    }
+    std::cout<<"Audio | AAudio\n";
+    return true;
+}
+Ambience::~Ambience() {
+    if(stream) {
+        AAudioStream_requestStop(stream);
+        AAudioStream_close(stream);
+    }
+}
+#else
 namespace {
 void SDLCALL mix(void* data,SDL_AudioStream* stream,int requested,int) {
     auto& ambience=*static_cast<Ambience*>(data);
@@ -40,6 +76,8 @@ bool Ambience::start(){
 Ambience::~Ambience() {
     if(stream) SDL_DestroyAudioStream(stream);
 }
+
+#endif
 
 void Ambience::update(const World& world,const Pilot& pilot,float volume) {
     float weight=0,stereo=0;

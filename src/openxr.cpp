@@ -2,6 +2,7 @@
 #include "openxr.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -15,7 +16,11 @@ namespace {
 constexpr auto stereoType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 constexpr auto opaque=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 constexpr auto picoExtension="XR_BD_controller_interaction";
+#ifdef __ANDROID__
+constexpr auto connectionHelp="Check that the headset OS supports the Khronos Android OpenXR loader.";
+#else
 constexpr auto connectionHelp="Connect your headset to WiVRn, or start SteamVR as your active OpenXR runtime.";
+#endif
 
 // Older runtimes give Vulkan requirements as a space-separated list.
 // Keep all string storage alive through vkCreateInstance/vkCreateDevice.
@@ -61,7 +66,16 @@ template<class Fn> Fn OpenXR::function(const char* name) const {
 }
 #define XR_FN(name) function<PFN_##name>(#name)
 
+#ifdef __ANDROID__
+void OpenXR::initialize(ANativeActivity& activity) {
+    // The Android loader needs a VM and context before its first enumeration.
+    XrLoaderInitInfoAndroidKHR loader{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+    loader.applicationVM=activity.vm;
+    loader.applicationContext=activity.clazz;
+    XR_CHECK(XR_FN(xrInitializeLoaderKHR)(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&loader)));
+#else
 void OpenXR::initialize() {
+#endif
     uint32_t count=0;
     XR_CHECK(xrEnumerateInstanceExtensionProperties(nullptr,0,&count,nullptr));
     std::vector<XrExtensionProperties> available(count,{XR_TYPE_EXTENSION_PROPERTIES});
@@ -81,6 +95,15 @@ void OpenXR::initialize() {
     if(pico) extensions.push_back(picoExtension);
     if(refreshRate) extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
     XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
+#ifdef __ANDROID__
+    if(!has(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME))
+        throw std::runtime_error("Missing XR_KHR_android_create_instance.");
+    extensions.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+    XrInstanceCreateInfoAndroidKHR androidInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+    androidInfo.applicationVM=activity.vm;
+    androidInfo.applicationActivity=activity.clazz;
+    info.next=&androidInfo;
+#endif
     static_assert(sizeof(appName)<=XR_MAX_APPLICATION_NAME_SIZE);
     std::strcpy(info.applicationInfo.applicationName,appName);
     info.applicationInfo.applicationVersion=1;
@@ -120,6 +143,15 @@ void OpenXR::initialize() {
                            l.maxImageRectWidth,r.maxImageRectWidth});
     extent.height=std::min({std::max(l.recommendedImageRectHeight,r.recommendedImageRectHeight),
                             l.maxImageRectHeight,r.maxImageRectHeight});
+#ifdef WORLDS_MOBILE
+    // Limit both compositor traffic and per-eye history allocations. Keep
+    // the recommended aspect ratio and use the exact runtime FOVs.
+    const float ratio=1440.f/float(std::max(extent.width,extent.height));
+    if(ratio<1.f) {
+        extent.width=std::max(1u,uint32_t(std::round(extent.width*ratio)));
+        extent.height=std::max(1u,uint32_t(std::round(extent.height*ratio)));
+    }
+#endif
     createActions();
 }
 

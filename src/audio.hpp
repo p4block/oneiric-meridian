@@ -2,7 +2,11 @@
 #include "world.hpp"
 #include <atomic>
 
+#ifdef __ANDROID__
+#include <aaudio/AAudio.h>
+#else
 struct SDL_AudioStream;
+#endif
 namespace worlds {
 
 // Only scalar targets cross the audio thread boundary. Oscillators, filters
@@ -16,7 +20,11 @@ public:
     bool active() const { return stream!=nullptr; }
     static constexpr int rate=48000;
 private:
+#ifdef __ANDROID__
+    AAudioStream* stream{};
+#else
     SDL_AudioStream* stream{};
+#endif
     std::atomic<float> level{},wind{},proximity{},direction{};
     enum Surface { Grass,Deck,Water,Stone,Headland,Plaza,Strait,Loess };
     std::atomic<int> footstep{};

@@ -1,5 +1,7 @@
 # Oneiric Meridian
 
+**Android branch** · [Build and install on PICO 4](android/README.md) · [Stable Linux and PC VR version](https://github.com/p4block/oneiric-meridian/tree/main)
+
 Walk beneath a suspended city, fly through a cloud of pigment, or follow a line of stones around the inside of a cylinder.
 
 [![The Long Quiet — a lone figure in a field of yellow flowers beneath colossal hanging pillars](docs/screenshots/long-quiet.jpg)](docs/screenshots/long-quiet.jpg)

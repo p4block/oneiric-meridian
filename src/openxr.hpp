@@ -3,6 +3,10 @@
 #include "stereo_display.hpp"
 #include "vr.hpp"
 
+#ifdef __ANDROID__
+#define XR_USE_PLATFORM_ANDROID
+#include <android/native_activity.h>
+#endif
 #define XR_USE_GRAPHICS_API_VULKAN
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
@@ -15,7 +19,11 @@ public:
     OpenXR(const OpenXR&)=delete;
     OpenXR& operator=(const OpenXR&)=delete;
 
+#ifdef __ANDROID__
+    void initialize(ANativeActivity& activity);
+#else
     void initialize();
+#endif
     VkResult createInstance(const VkInstanceCreateInfo&,VkInstance&) override;
     VkPhysicalDevice physicalDevice(VkInstance) override;
     VkResult createDevice(VkPhysicalDevice,const VkDeviceCreateInfo&,VkDevice&) override;

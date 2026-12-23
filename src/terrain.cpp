@@ -1,20 +1,17 @@
 #include "world.hpp"
+#include "workers.hpp"
 
 #include <glm/gtc/packing.hpp>
 #include <algorithm>
 #include <cmath>
-#include <thread>
 
 namespace worlds {
 namespace {
 
 template<class Row> void rows(int count, Row run) {
-    const int workers = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 8);
-    std::vector<std::jthread> pool;
-    for (int i = 0; i < workers; ++i)
-        pool.emplace_back([&, i]{
-            for (int y = i; y < count; y += workers) run(y);
-        });
+    parallelSlices([&](int i,int workers){
+        for(int y=i;y<count;y+=workers) run(y);
+    });
 }
 float sCurve(float v) { return v*v*(3.f - 2.f*v); }
 uint32_t key(int x, int y, uint32_t seed) {

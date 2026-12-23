@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer.hpp"
+#include <functional>
 #include <optional>
 
 namespace worlds {
@@ -14,5 +15,7 @@ struct Options {
     float startTime=3.f, volume=.67f, sensitivity=.084f, fov=65.f;
     bool fullscreen=true, mute{}, stats{}, guide{}, motion=true, architectural{},vr{};
 };
-void runVR(const Options&,World&,Pilot&);
+class OpenXR;
+enum class AppState { Running, Paused, Quit, Destroyed };
+void runVR(const Options&,World&,Pilot&,OpenXR&,const std::function<AppState()>& poll);
 } // namespace worlds
