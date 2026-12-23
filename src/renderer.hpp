@@ -35,6 +35,7 @@ public:
     void setTemporal(bool enabled);
     void setTarget(float hz);
     float activeScale() const;
+    glm::ivec2 renderSize() const;
     bool draw(const Camera& camera, float time, const std::string& capture={},const Overlay* overlay=nullptr);
     void drawStereo(const std::array<Camera,2>& cameras,const std::array<uint32_t,2>& indices,
                     float time,const Overlay* overlay=nullptr,float fade=0.f);

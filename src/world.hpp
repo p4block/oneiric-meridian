@@ -14,6 +14,12 @@ using glm::vec3;
 using glm::vec4;
 using glm::mat4;
 
+#ifdef WORLDS_MOBILE
+inline constexpr bool mobileGraphics=true;
+#else
+inline constexpr bool mobileGraphics=false;
+#endif
+
 constexpr float tau = 6.28318530718f;
 constexpr float eyeHeight = 1.66f;
 

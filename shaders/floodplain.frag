@@ -11,8 +11,8 @@ layout(binding=8) uniform sampler2D history;
 vec3 sky(vec3 d) {
     vec3 q=d*vec3(1.,1.4,1.)*.88;
     q.x+=time*.00081;
-    vec4 cloud=textureLod(vapour,q,0.);
-    vec4 dust=textureLod(vapour,q*3.1,0.);
+    vec4 cloud=windField(q);
+    vec4 dust=windField(q*3.1);
     float turbulence=(cloud.r-.5)*.064+(dust.g-.5)*.034;
     float h=d.y+turbulence*smoothstep(.04,.23,d.y);
     vec3 color=dusk(h);
@@ -37,8 +37,8 @@ vec3 sky(vec3 d) {
 vec3 haze(vec3 color,vec3 p,float distanceToSurface) {
     vec3 drift=vec3(time*.59,0.,time*.24);
     vec3 a=(p-drift)*vec3(.0057,.013,.0057);
-    vec4 bank=textureLod(vapour,a,0.);
-    vec4 wind=textureLod(vapour,a*3.8,0.);
+    vec4 bank=windField(a);
+    vec4 wind=windField(a*3.8);
     float smoke=bank.x+.31*wind.y+.17*bank.y;
     float y=p.y+(smoke-.74)*27.;
     float depth=max(0.,distanceToSurface-49.);
@@ -54,8 +54,8 @@ vec3 haze(vec3 color,vec3 p,float distanceToSurface) {
         // Project drifting strata into world space so the haze has
         // parallax where it curls in front of the silhouetted rooftops.
         vec3 q=eye+ray*clamp((eye.y-17.)/max(.01,-ray.y),0.,1.)-drift;
-        vec4 band=textureLod(vapour,q*vec3(.0051,.017,.0051),0.);
-        vec4 stratus=textureLod(vapour,q*.017,0.);
+        vec4 band=windField(q*vec3(.0051,.017,.0051));
+        vec4 stratus=windField(q*.017);
         float billow=band.x+.43*band.y+.19*stratus.y+.12*wind.x;
         float edge=p.y+(billow-.82)*42.;
         float density=(1.-smoothstep(1.,38.,edge))*smoothstep(56.,246.,distanceToSurface);

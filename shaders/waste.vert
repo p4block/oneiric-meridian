@@ -1,6 +1,7 @@
 #version 460
 #include "common.glsl"
 #include "land.glsl"
+#include "mesh_limits.h"
 #include "vespers.glsl"
 layout(location=0) in vec3 grid;
 layout(location=0) out vec3 worldPos;
@@ -19,7 +20,7 @@ void main(){
     vec2 origin=eye.xz/stepSize;
     vec2 cell=floor(origin)+grid.xy;
     vec2 offset=abs(cell-origin);
-    float morph=smoothstep(48.,63.,max(offset.x,offset.y));
+    float morph=smoothstep(.75*TERRAIN_RADIUS,TERRAIN_RADIUS-1.,max(offset.x,offset.y));
     vec2 p=mix(cell,2.*floor(.5*cell),morph)*stepSize;
     float lod=log2(stepSize)+morph;
     float height=base(p,lod)+detail(p,lod);

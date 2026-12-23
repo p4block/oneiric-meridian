@@ -31,6 +31,13 @@ vec3 upscale(vec2 pixel) {
 void main() {
     vec2 pixel=uv*cam.resolution.xy;
     bool stereo=cam.uiEffects.w>0.;
+#ifdef WORLDS_MOBILE
+    // One bilinear read at output resolution. Bias the fractional position
+    // toward texel centers to recover some edge contrast after the resolve.
+    vec2 grid=pixel-.5;
+    vec2 f=fract(grid);
+    vec3 c=at(floor(grid)+.5+mix(f,f*f*(3.-2.*f),.42));
+#else
     vec4 brush=vec4(0),tooth=vec4(0);
     if(cam.sun.w==3.) {
         // A fine ink nib follows the fibres of the page.
@@ -82,6 +89,7 @@ void main() {
     } else {
         c+=((n+m)-1.)*cam.options.y;
     }
+#endif
     c=clamp(c,0.,1.);
     if(cam.uiEffects.x>0.){
         c*=1.-cam.uiEffects.y;

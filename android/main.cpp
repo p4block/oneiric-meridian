@@ -45,7 +45,7 @@ Options launchOptions(jobject activity) {
     Options options;
     options.vr=true;
     options.motion=false;
-    options.graphics.scale=.75f;
+    options.graphics.scale=.875f;
     if(!intent) return options;
     auto type=env->GetObjectClass(intent);
     auto getString=env->GetMethodID(type,"getStringExtra","(Ljava/lang/String;)Ljava/lang/String;");

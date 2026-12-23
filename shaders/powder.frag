@@ -2,18 +2,18 @@
 #include "common.glsl"
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 paint;
-layout(binding=4) uniform sampler3D lighting;
+layout(binding=4) uniform Volume lighting;
 layout(binding=6) uniform sampler2D scene;
 layout(binding=7) uniform sampler2D depthImage;
 layout(binding=8) uniform sampler2D history;
 layout(binding=12) uniform sampler2D brush;
-layout(binding=13) uniform sampler3D pigments;
+layout(binding=13) uniform Volume pigments;
 #include "resolve.glsl"
 
 vec3 dusk(vec3 d) {
     vec3 p=d*vec3(.819,.72,.84)+vec3(time*.0011,0.,0.);
-    vec4 cloud=textureLod(vapour,p,0.);
-    vec4 paintCloud=textureLod(vapour,p*3.23,0.);
+    vec4 cloud=windField(p);
+    vec4 paintCloud=windField(p*3.23);
     float height=d.y+(cloud.r-.5)*.11+.045*(paintCloud.g-.5);
     float warmth=smoothstep(.555,.788,height);
     vec3 sky=mix(vec3(1.,.968,.777),vec3(.872,.356,.465),warmth);
@@ -30,7 +30,7 @@ vec3 dusk(vec3 d) {
 }
 
 vec3 haze(vec3 c,vec3 p,float dist,vec3 d,vec3 sky) {
-    vec4 bank=textureLod(vapour,p*.0197+vec3(time*.0033,0.,0.),0.);
+    vec4 bank=windField(p*.0197+vec3(time*.0033,0.,0.));
     vec3 violet=mix(vec3(.157,.162,.377),vec3(.496,.31,.406),sat(bank.x+.24*d.y));
     vec3 air=mix(violet,vec3(1.,.759,.45),smoothstep(15.,70.,p.y));
     float path=dist*(.77+.38*bank.g)*(1.26-.49*smoothstep(8.,42.,p.y));
@@ -57,9 +57,15 @@ vec3 procession(vec3 d,inout float dist,vec3 background) {
     vec3 breeze=vec3(.003,.0073,.0033)*time;
     vec3 sum=vec3(0);
     float view=1.,parallax=0.;
-    const float growth=.042;
-    for(int i=0;i<74 && t<end && view>.009;i++) {
-        float dt=min(.584+growth*t,end-t);
+#ifdef WORLDS_MOBILE
+    const float growth=.115,firstStep=1.1;
+    const int steps=30;
+#else
+    const float growth=.042,firstStep=.584;
+    const int steps=74;
+#endif
+    for(int i=0;i<steps && t<end && view>.009;i++) {
+        float dt=min(firstStep+growth*t,end-t);
         // A cell is 1 m wide, trilinear support extends .25 m beyond
         // its edge, and the two eddies can move a sample by up to 1.65 m.
         ivec3 cell=ivec3(clamp(delta+d*t,vec3(0.),span-1.));
@@ -73,10 +79,10 @@ vec3 procession(vec3 d,inout float dist,vec3 background) {
         }
         float depth=t+dt*jitter;
         vec3 p=eye+d*depth;
-        vec4 wind=textureLod(vapour,p*.063-breeze,0.)-.5;
-        vec4 wisp=textureLod(vapour,p*.192-breeze*2.9+wind.rgb*.109,0.)-.5;
+        vec4 wind=windField(p*.063-breeze)-.5;
+        vec4 wisp=windField(p*.192-breeze*2.9+wind.rgb*.109)-.5;
         vec3 curl=clamp(wind.gbr*vec3(4.6,3.2,3.8)+wisp.brg*1.38,-1.65,1.65);
-        vec4 hint=textureLod(pigments,(p-lo+curl)/span,0.);
+        vec4 hint=sampleVolume(pigments,(p-lo+curl)/span,false);
         float roughness=wind.r*.71+wind.a*.16+wisp.r*.41+wisp.a*.12;
         float density=max(hint.a*(1.+roughness*2.)-.127+roughness*.77,0.);
         density*=smoothstep(.006,.091,hint.a);

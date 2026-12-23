@@ -37,7 +37,7 @@ Launch **Oneiric Meridian** from the headset’s app library on subsequent runs.
 | X / Y | Next viewpoint / next world |
 | Left / right trigger | Slow down / boost |
 | Left / right grip | Decrease / increase flight speed |
-| Click right stick | Recenter |
+| Click right stick | Recenter during play or toggle the stats while paused |
 | Click left stick | Pause, show the guide or resume |
 | Hold both triggers in the guide | Quit |
 
@@ -52,7 +52,7 @@ adb -d shell am start -n io.github.p4block.oneiricmeridian/android.app.NativeAct
 adb -d logcat -s OneiricMeridian OpenXR-Loader AndroidRuntime
 ```
 
-The renderer preserves the runtime’s per-eye projections. It caps the longest swapchain axis at 1,440 pixels and starts scene rendering at 75% per axis. GPU timestamps from both eyes drive adaptive resolution. The controller guide is drawn at the output resolution. See the [field guide](../docs/field-guide.md) for all launch IDs and viewpoints.
+The renderer preserves the runtime’s per-eye projections. It caps the longest swapchain axis at 1,536 pixels and starts scene rendering at 87.5% per axis. GPU timestamps from both eyes drive adaptive resolution. The stats panel shows **Render** (the current scene dimensions) and **Output** (the submitted image dimensions), both in pixels per eye. The controller guide is drawn at the output resolution. See the [field guide](../docs/field-guide.md) for all launch IDs and viewpoints.
 
 ## How it fits together
 

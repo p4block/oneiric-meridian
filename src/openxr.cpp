@@ -146,7 +146,7 @@ void OpenXR::initialize() {
 #ifdef WORLDS_MOBILE
     // Limit both compositor traffic and per-eye history allocations. Keep
     // the recommended aspect ratio and use the exact runtime FOVs.
-    const float ratio=1440.f/float(std::max(extent.width,extent.height));
+    const float ratio=1536.f/float(std::max(extent.width,extent.height));
     if(ratio<1.f) {
         extent.width=std::max(1u,uint32_t(std::round(extent.width*ratio)));
         extent.height=std::max(1u,uint32_t(std::round(extent.height*ratio)));

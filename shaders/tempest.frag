@@ -1,5 +1,10 @@
 #version 460
 #include "common.glsl"
+#ifdef WORLDS_MOBILE
+const int bankSteps=3, dustSteps=4, cloudSteps=5;
+#else
+const int bankSteps=6, dustSteps=10, cloudSteps=12;
+#endif
 #include "ink.glsl"
 #include "vespers.glsl"
 layout(location=0) in vec2 uv;
@@ -30,9 +35,9 @@ vec3 storm(vec3 d,vec3 farTint){
     vec4 bristle=textureLod(etching,st*1.27,0.)-.5;
     vec4 bristle2=textureLod(etching,st.yx*3.97,0.)-.5;
     q.xy+=bristle.rg*.044+bristle2.gr*.017+lay.rg*.036;
-    vec4 mass=textureLod(vapour,q*.69+vec3(.23,.18,.32),0.)-.5;
-    vec4 curl=textureLod(vapour,q*2.31+mass.grb*.154,0.)-.5;
-    vec4 veil=textureLod(vapour,q*5.61+curl.rgb*.13,0.)-.5;
+    vec4 mass=windField(q*.69+vec3(.23,.18,.32))-.5;
+    vec4 curl=windField(q*2.31+mass.grb*.154)-.5;
+    vec4 veil=windField(q*5.61+curl.rgb*.13)-.5;
     float turb=.36*mass.r+.142*curl.g+.069*veil.r+.046*bristle.b+.032*lay.a;
     float front=d.x+.18*d.y+.084*(1.-d.z)+turb;
     float high=smoothstep(.04,.44,d.y+.34*turb);
@@ -58,11 +63,11 @@ vec3 storm(vec3 d,vec3 farTint){
         vec3 off=vec3(.037,.049,.004);
         vec3 root=mix(vec3(.192,.254,.192),vec3(.633,.717,.673),smoothstep(-.11,.58,front));
         float haze=smoothstep(.08,.47,d.y+mass.r*.27);
-        for(int i=0;i<6;++i) {
-            float u=float(i)/5.;
+        for(int i=0;i<bankSteps;++i) {
+            float u=float(i)/float(bankSteps-1);
             vec3 at=p+ray*(1.97-.829*u);
-            vec4 puff=textureLod(vapour,at,0.);
-            float occult=textureLod(vapour,at+off,0.).r;
+            vec4 puff=windField(at);
+            float occult=windField(at+off).r;
             float density=puff.r*.77+puff.g*.23+.167*veil.r+.092*bristle.a;
             float edge=smoothstep(.53,.73,density);
             float light=sat(.49+2.17*(puff.r-occult)+.38*curl.g);
@@ -123,19 +128,19 @@ vec3 sandstorm(vec3 base,vec3 d,float dist,float aerial,vec3 farTint) {
     float start=0.;
     if(d.y<-.01) start=clamp((eye.y-44.)/(-d.y),0.,path);
     if(d.y>.01) path=clamp((44.-eye.y)/d.y,0.,path);
-    float stepLength=(path-start)/10.;
+    float stepLength=(path-start)/float(dustSteps);
     float jitter=volumeJitter(uv);
     vec3 at=eye+d*(start+(.27+.46*jitter)*stepLength);
     vec3 dust=vec3(0.);
     float weight=1.;
     if(stepLength>.0 && min(eye.y,eye.y+d.y*path)<44.){
-        for(int i=0;i<10;++i) {
+        for(int i=0;i<dustSteps;++i) {
             vec3 p=at+d*(stepLength*float(i));
             float altitude=p.y-.5*sq(p.x-eye.x)/cam.cylinder.x;
             float h=altitude-textureLod(elevations,(p.xz+.5)/2048.,0.).r;
             vec3 k=vec3(p.x,altitude,p.z);
-            vec4 puff=textureLod(vapour,k*vec3(ringRate(.004),.029,.008)+drift*.51,0.);
-            vec4 smoke=textureLod(vapour,k*vec3(ringRate(.013),.072,.036)+drift*2.33,0.);
+            vec4 puff=windField(k*vec3(ringRate(.004),.029,.008)+drift*.51);
+            vec4 smoke=windField(k*vec3(ringRate(.013),.072,.036)+drift*2.33);
             float v=smoke.g*.39+puff.r*.59+puff.b*.24-.42;
             float ray=smoothstep(.17,.586,v);
             float density=(.00083+.013*ray)*exp2(-max(.0,h)*.42);
@@ -149,7 +154,7 @@ vec3 sandstorm(vec3 base,vec3 d,float dist,float aerial,vec3 farTint) {
         }
     }
     vec3 p=eye+d*min(dist,131.);
-    vec4 mist=textureLod(vapour,p*vec3(ringRate(.006),.026,.008)+drift*.71,0.);
+    vec4 mist=windField(p*vec3(ringRate(.006),.026,.008)+drift*.71);
     float range=aerial*(.92+.19*mist.g);
     float haze=1.-exp2(-.00169*range-.000022*sq(max(0.,range-42.)));
     float halo=sq(slant)*smoothstep(5.,105.,dist);
@@ -176,22 +181,22 @@ vec3 cloudSea(vec3 c,vec3 d,float dist) {
     vec3 offset=vec3(.00104,.00016,-.00039)*time;
     vec3 bristle=textureLod(etching,(d.xy+d.z*.57)*1.51,0.).rgb-.5;
     float path=min(dist,695.);
-    float dt=path/12.;
+    float dt=path/float(cloudSteps);
     float jitter=volumeJitter(uv);
     vec3 outColor=vec3(0);
     float trans=1.;
     float alpha=smoothstep(62.,234.,eye.y);
     float sun=smoothstep(-.74,.81,d.x+.31*d.y);
     vec3 dark=mix(vec3(.108,.158,.115),vec3(.488,.534,.417),sun);
-    for(int i=0;i<12;++i){
+    for(int i=0;i<cloudSteps;++i){
         float t=dt*(float(i)+.23+.54*jitter);
         vec3 p=origin+t*ray;
         float altitude=r-length(p.xy);
         float envelope=smoothstep(114.,362.,altitude);
         vec3 coord=(p+vec3(0,r,0))*vec3(.00079,.00118,.00069)+offset;
-        vec4 mass=textureLod(vapour,coord,0.);
-        vec4 curl=textureLod(vapour,coord*4.38+mass.gbr*.14+.079*bristle,0.);
-        float shade=textureLod(vapour,coord+vec3(.062,.039,.015),0.).r;
+        vec4 mass=windField(coord);
+        vec4 curl=windField(coord*4.38+mass.gbr*.14+.079*bristle);
+        float shade=windField(coord+vec3(.062,.039,.015)).r;
         float density=.71*mass.r+.21*mass.g+.25*(curl.r-.48)+.043*bristle.g;
         float haze=smoothstep(.454,.709,density);
         float extinction=haze*.021+.0011;

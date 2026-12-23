@@ -438,7 +438,8 @@ class Builder : public Geometry {
             vec2 mid=vec2(sinf(angle),cosf(angle))*r;
             float height=rng.range(.045f,.48f)*(i<64 ? .39f : 2.8f);
             if (i==0) { mid={6.6f,16}; height=.42f; }
-            for(int j=0;j<20;++j) {
+            int fragments=mobileGraphics ? (i<64 ? 10 : 4) : 20;
+            for(int j=0;j<fragments;++j) {
                 vec2 p=mid+vec2(rng.range(-5.f,5.f),rng.range(-2.f,2.f))*height;
                 if(std::abs(p.x)<.17f*p.y && p.y>0 && p.y<55) continue;
                 float h=height*rng.range(.13f,1.17f);
@@ -456,7 +457,7 @@ class Builder : public Geometry {
             float size=rng.range(.047f,.23f);
             if(i%3==0) patch={rng.range(3.f,6.1f),rng.range(12.f,18.f)};
             if(std::abs(patch.x)<1.9f) size*=.51f;
-            for(int j=0;j<12;++j) {
+            for(int j=0;j<(mobileGraphics?6:12);++j) {
                 vec2 p=patch+vec2(rng.range(-1.6f,1.6f),rng.range(-.45f,.45f));
                 float h=size*rng.range(.23f,1.f);
                 vec3 v=world.ground.surface(p)-up*.54f*h;

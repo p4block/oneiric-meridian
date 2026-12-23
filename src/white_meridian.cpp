@@ -721,6 +721,13 @@ class Meridian : public Geometry {
                +.14f*noise(p*.084f,160)+.069f*noise(p*.156f,76);
     }
     template<class Height> void island(vec2 origin,int columns,int rows,float pitch,Height sample,float region) {
+        // Coarsen the same grid used by walking and rendering. Leave the
+        // footprint and its lift landings at their original coordinates.
+        if(mobileGraphics && columns%2==0 && rows%2==0) {
+            columns/=2;
+            rows/=2;
+            pitch*=2;
+        }
         Terrain::Island island{origin,columns+1,rows+1,pitch,{}};
         auto& grid=island.heights;
         grid.resize(size_t(columns+1)*(rows+1));
@@ -839,6 +846,7 @@ class Meridian : public Geometry {
     // Irregular nested volumes supply billows, leafy crowns and the dark
     // shrubs on the ridge. Silhouette detail is part of the actual mesh.
     void billow(vec3 center,vec3 radii,Finish f,int slices,float roughness) {
+        if(mobileGraphics) slices=std::max(5,slices/2);
         int latitudes=slices/2;
         uint32_t first=uint32_t(mesh.vertices.size());
         vec2 shift=rng.next()*vec2(211.7f,307.4f);

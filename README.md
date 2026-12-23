@@ -92,13 +92,13 @@ Press **B** to fly, then push the **left stick** forward and look where you want
 | X / Y | Next viewpoint / next world. Returning restores your position |
 | Left / right trigger | Slow down / boost |
 | Left / right grip | Decrease / increase flight speed |
-| Click right stick | Recenter height and face the current viewpoint's heading |
+| Click right stick | Recenter height and facing during play or toggle stats while paused |
 | Click left stick | Pause with a controls guide, or resume |
 | Hold both triggers in the guide | Quit. Ctrl+C also works in the terminal |
 
 Use `--guide` to open the controls on launch. After a system menu, let the sticks and triggers return to neutral. On Index controllers the left A and B buttons take the place of X and Y.
 
-`--stats` shows frame rate, combined GPU time for both eyes, scene scale and speed. `--scale 0.8` caps the internal scene resolution at 80% of the runtime's recommendation on each axis. The client can lower the scale under sustained GPU load and restore it when there is headroom. The final image and guide always use the full headset render target. Omit desktop flags such as `--target-fps`, `--size` and `--fov` in VR.
+`--stats` shows frame rate, combined GPU time for both eyes, scene scale, speed and the render and output dimensions per eye. `--scale 0.8` caps the internal scene resolution at 80% of the runtime's recommendation on each axis. The client can lower the scale under sustained GPU load and restore it when there is headroom. The final image and guide always use the full headset render target. Omit desktop flags such as `--target-fps`, `--size` and `--fov` in VR.
 
 If the wrong runtime starts, set `XR_RUNTIME_JSON` just for the command. Typical paths on Arch Linux are
 

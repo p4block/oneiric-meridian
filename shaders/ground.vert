@@ -1,6 +1,7 @@
 #version 460
 #include "common.glsl"
 #include "land.glsl"
+#include "mesh_limits.h"
 layout(location=0) in vec3 grid; // cell index XZ, metres per cell
 layout(location=0) out vec3 worldPos;
 void main(){
@@ -11,7 +12,7 @@ void main(){
     // outer band onto the next coarser ring, including its filtered heights.
     vec2 distanceFromEye=abs(cell-origin);
     float edge=max(distanceFromEye.x,distanceFromEye.y);
-    float morph=smoothstep(48.,63.,edge);
+    float morph=smoothstep(.75*TERRAIN_RADIUS,TERRAIN_RADIUS-1.,edge);
     vec2 p=mix(cell,2.*floor(.5*cell),morph)*stepSize;
     float lod=log2(stepSize)+morph;
     vec4 data=textureLod(relief,tileUV(p),max(0.,lod+1.15));

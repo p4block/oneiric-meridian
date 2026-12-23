@@ -1,5 +1,7 @@
 #include "application.hpp"
 #include "renderer.hpp"
+#include "../shaders/mesh_limits.h"
+#include <glm/gtc/packing.hpp>
 #include "interface.hpp"
 #include "resolution.hpp"
 #include "stereo_display.hpp"
@@ -109,7 +111,7 @@ constexpr VkFormat sceneFormat=VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat historyFormat=VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat depthFormat=VK_FORMAT_D32_SFLOAT;
 constexpr uint32_t framesPerEye=2;
-constexpr uint32_t shadowSize=4096;
+constexpr uint32_t shadowSize=mobileGraphics ? 1536 : 4096;
 
 void check(VkResult result,const char* operation) {
     if(result!=VK_SUCCESS)
@@ -136,7 +138,7 @@ struct Image {
     VkDeviceMemory memory{};
     VkImageAspectFlags aspect=VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageLayout layout=VK_IMAGE_LAYOUT_UNDEFINED;
-    uint32_t levels=1;
+    uint32_t levels=1,layers=1;
     void destroy(VkDevice device) {
         vkDestroyFramebuffer(device,framebuffer,nullptr);
         vkDestroyImageView(device,view,nullptr);
@@ -180,7 +182,7 @@ void barrier(VkCommandBuffer cmd,Image& image, VkImageLayout from,VkImageLayout 
     b.newLayout=to;
     b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     b.image=image.handle;
-    b.subresourceRange={image.aspect,level,levels,0,1};
+    b.subresourceRange={image.aspect,level,levels,0,image.layers};
     vkCmdPipelineBarrier(cmd,src.stage ? src.stage : VkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
                          dst.stage ? dst.stage : VkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
                          0,0,nullptr,0,nullptr,1,&b);
@@ -221,10 +223,10 @@ struct Grid {
     std::vector<vec3> vertices;
     std::vector<uint32_t> indices;
     Grid() {
-        constexpr int r=64, pitch=2*r+1;
+        constexpr int r=TERRAIN_RADIUS, pitch=2*r+1;
         for(int layer=0;layer<=9;++layer) {
             uint32_t base=vertices.size();
-            float spacing=.125f*float(1<<layer);
+            float spacing=(8.f/r)*float(1<<layer);
             for(int y=-r;y<=r;++y) for(int x=-r;x<=r;++x) {
                 vertices.emplace_back(x,y,spacing);
                 if(x==r||y==r) continue;
@@ -320,6 +322,10 @@ struct Renderer::State {
     bool meridian() const { return world->environment==Environment::Meridian; }
     bool vespers() const { return world->environment==Environment::Vespers; }
     bool terrain() const { return meadow() || vespers(); }
+    VkExtent2D scaledExtent(float scale) const {
+        return {std::max(1u,uint32_t(std::round(extent.width*scale))),
+                std::max(1u,uint32_t(std::round(extent.height*scale)))};
+    }
     void updateTargets();
     void releaseTargets();
     void updateSets();
@@ -457,19 +463,24 @@ void Renderer::State::view(Image& img,VkFormat format,VkImageViewType type){
     info.image=img.handle;
     info.format=format;
     info.viewType=type;
-    info.subresourceRange={img.aspect,0,img.levels,0,1};
+    info.subresourceRange={img.aspect,0,img.levels,0,img.layers};
     VK_CHECK(vkCreateImageView(device,&info,nullptr,&img.view));
 }
 Image Renderer::State::image(VkExtent3D size,VkFormat format,VkImageUsageFlags usage,uint32_t levels){
     Image img;
     img.levels=levels;
+    // Store volumes as independently filtered slices on the mobile GPU.
+    if(mobileGraphics && size.depth>1) {
+        img.layers=size.depth;
+        size.depth=1;
+    }
     if(format==depthFormat) img.aspect=VK_IMAGE_ASPECT_DEPTH_BIT;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType=size.depth>1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     ci.format=format;
     ci.extent=size;
     ci.mipLevels=levels;
-    ci.arrayLayers=1;
+    ci.arrayLayers=img.layers;
     ci.samples=VK_SAMPLE_COUNT_1_BIT;
     ci.usage=usage;
     VK_CHECK(vkCreateImage(device,&ci,nullptr,&img.handle));
@@ -480,7 +491,8 @@ Image Renderer::State::image(VkExtent3D size,VkFormat format,VkImageUsageFlags u
     alloc.memoryTypeIndex=memoryType(req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VK_CHECK(vkAllocateMemory(device,&alloc,nullptr,&img.memory));
     VK_CHECK(vkBindImageMemory(device,img.handle,img.memory,0));
-    view(img,format,size.depth>1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D);
+    view(img,format,img.layers>1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY :
+                    size.depth>1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D);
     return img;
 }
 VkSampler Renderer::State::sampler(bool tile,bool point,bool aniso) {
@@ -489,7 +501,7 @@ VkSampler Renderer::State::sampler(bool tile,bool point,bool aniso) {
     ci.mipmapMode=point ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR;
     ci.addressModeU=ci.addressModeV=ci.addressModeW=tile ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     ci.maxLod=VK_LOD_CLAMP_NONE;
-    ci.anisotropyEnable=aniso && hasAnisotropy;
+    ci.anisotropyEnable=aniso && hasAnisotropy && !mobileGraphics;
     ci.maxAnisotropy=std::min(properties.limits.maxSamplerAnisotropy,4.f);
     VkSampler handle;
     VK_CHECK(vkCreateSampler(device,&ci,nullptr,&handle));
@@ -565,24 +577,33 @@ Buffer Renderer::State::stage(const void* data,size_t bytes) {
     staging.push_back(b);
     return b;
 }
-Buffer Renderer::State::uploadBuffer(VkCommandBuffer cmd,const void* data,size_t bytes,VkBufferUsageFlags usage) {
+Buffer Renderer::State::uploadBuffer([[maybe_unused]] VkCommandBuffer cmd,const void* data,size_t bytes,VkBufferUsageFlags usage) {
+#ifdef __ANDROID__
+    // On the headset the CPU and GPU share memory. Avoid an additional
+    // full-size staging allocation for each static mesh.
+    auto b=buffer(bytes,usage,true);
+    if(bytes) std::memcpy(b.mapped,data,bytes);
+    vkUnmapMemory(device,b.memory);
+    b.mapped=nullptr;
+#else
     auto b=buffer(bytes,usage|VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     if(bytes) {
         auto src=stage(data,bytes);
         VkBufferCopy copy{0,0,bytes};
         vkCmdCopyBuffer(cmd,src.handle,b.handle,1,&copy);
     }
+#endif
     return b;
 }
 Image Renderer::State::texture(VkCommandBuffer cmd,const void* data,int w,int h,int d,VkFormat format,bool mip) {
-    auto src=stage(data,size_t(w)*h*d*4);
+    auto src=stage(data,size_t(w)*h*d*(format==VK_FORMAT_R16_SFLOAT ? 2 : 4));
     uint32_t levels=mip ? std::bit_width(unsigned(std::max(w,h))) : 1;
     auto tex=image({unsigned(w),unsigned(h),unsigned(d)},format,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,levels);
     transition(cmd,tex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy copy{};
-    copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
-    copy.imageExtent={unsigned(w),unsigned(h),unsigned(d)};
+    copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,tex.layers};
+    copy.imageExtent={unsigned(w),unsigned(h),unsigned(d)/tex.layers};
     vkCmdCopyBufferToImage(cmd,src.handle,tex.handle,tex.layout,1,&copy);
     for(uint32_t i=1;i<levels;++i) {
         barrier(cmd,tex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,i-1,1);
@@ -643,7 +664,13 @@ void Renderer::State::upload() {
     };
     if(terrain()) {
         int size=Terrain::extent;
-        elevation=texture(cmd,world->ground.elevation.data(),size,size,1,VK_FORMAT_R32_SFLOAT,true);
+        // Mobile Vulkan implementations need not filter R32_SFLOAT.
+        if constexpr(mobileGraphics) {
+            std::vector<uint16_t> half(size_t(size)*size);
+            std::transform(world->ground.elevation.begin(),world->ground.elevation.end(),half.begin(),
+                           [](float value){ return glm::packHalf1x16(value); });
+            elevation=texture(cmd,half.data(),size,size,1,VK_FORMAT_R16_SFLOAT,true);
+        } else elevation=texture(cmd,world->ground.elevation.data(),size,size,1,VK_FORMAT_R32_SFLOAT,true);
         relief=map(world->ground.relief);
     }
     if(festival()) {
@@ -968,8 +995,7 @@ void Renderer::State::updateTargets(){
         finishPass=pipeline(spv::screenVS,spv::finishFS,outputFormat,false,false);
     }
     allocatedScale=stereo ? config.scale : std::max(1.f,config.scale);
-    capacity={std::max(1u,uint32_t(std::round(extent.width*allocatedScale))),
-              std::max(1u,uint32_t(std::round(extent.height*allocatedScale)))};
+    capacity=scaledExtent(allocatedScale);
     VkExtent3D size={capacity.width,capacity.height,1};
     auto usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
     color=image(size,sceneFormat,usage);
@@ -1055,7 +1081,7 @@ void Renderer::State::renderScene(VkCommandBuffer cmd,const Camera& camera){
     }
     if(meadow() && camera.eye.y-world->ground.height(xz(camera.eye))<42.f){
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,flora);
-        vkCmdDraw(cmd,6,224*224,0,0);
+        vkCmdDraw(cmd,6,FLOWER_SIDE*FLOWER_SIDE,0,0);
     }
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,glow);
     vkCmdBindVertexBuffers(cmd,0,1,&sparks.handle,&offset);
@@ -1115,8 +1141,7 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
         timings.finishMs+=double(stamp[3]-stamp[2])*toMs;
         if(!stereo) resolution.sample(timings.sceneMs+timings.airMs,timings.finishMs);
     }
-    sceneSize={std::max(1u,uint32_t(std::round(extent.width*resolution.scale()))),
-               std::max(1u,uint32_t(std::round(extent.height*resolution.scale())))};
+    sceneSize=scaledExtent(resolution.scale());
     // Both eyes use the same scale. Apply stereo feedback to the next pair.
     if(eye && hasTimings && frame.timingReady)
         resolution.sample(timings.sceneMs+timings.airMs,timings.finishMs);
@@ -1366,6 +1391,10 @@ void Renderer::setTarget(float hz){
     state->resolution.reset(state->config.scale,hz);
 }
 float Renderer::activeScale() const { return state->resolution.scale(); }
+glm::ivec2 Renderer::renderSize() const {
+    auto size=state->scaledExtent(activeScale());
+    return {int(size.width),int(size.height)};
+}
 void Renderer::setTemporal(bool enabled){ state->config.temporal=enabled; resetHistory(); }
 bool Renderer::draw(const Camera& camera,float time,const std::string& capture,const Overlay* overlay){
     if(state->stereo) throw std::logic_error("A headset requires two views.");

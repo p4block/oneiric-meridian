@@ -38,11 +38,14 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
     HeadsetRate rate;
     Interface ui;
     Display display{};
+    display.width=int(headset.extent.width);
+    display.height=int(headset.extent.height);
     display.stats=options.stats;
     display.paused=options.guide;
     int frames=0,station=0,counter=0;
     auto first=Clock::now(),sampleTime=first,lastFrame=first;
     XrTime lastPrediction=0;
+    auto lastReport=first;
     float sceneTime=options.startTime,fade=0,quitProgress=0;
     double now=0;
     bool quit=false;
@@ -112,6 +115,10 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
             pilot.jumpQueue=0;
         }
         if(display.paused) {
+            if(cmd.center) {
+                display.stats=!display.stats;
+                ui.invalidate();
+            }
             bool held=frame.layout==ControllerLayout::Simple ? frame.controls.view && frame.controls.world :
                                                               frame.controls.slow>.8f && frame.controls.boost>.8f;
             if(frame.focused && held)
@@ -165,6 +172,7 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
         audio.update(world,pilot,frame.focused ? options.volume*(1.f-fade)*(display.paused?.16f:1.f) : 0.f);
         display.speed=display.paused ? pilot.flightSpeed : glm::length(pilot.velocity);
         display.actualScale=renderer.activeScale();
+        display.renderSize=renderer.renderSize();
         display.gpu=renderer.timings();
         auto overlay=ui.headset(world,worlds[current],display,now,quitProgress);
         auto cameras=rig.cameras(pilot,frame.views);
@@ -181,6 +189,13 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
         double span=std::chrono::duration<double>(lastFrame-sampleTime).count();
         if(span>=.5) {
             display.fps=float(counter/span);
+            if(mobileGraphics && lastFrame-lastReport>=2s) {
+                auto gpu=renderer.timings();
+                std::cout<<std::format("VR | {} | {:.1f} fps at {}x{} per eye | GPU pair {:.2f} + {:.2f} + {:.2f} ms\n",
+                    worlds[current].id,display.fps,display.renderSize.x,display.renderSize.y,
+                    gpu.sceneMs,gpu.airMs,gpu.finishMs);
+                lastReport=lastFrame;
+            }
             sampleTime=lastFrame;
             counter=0;
         }

@@ -79,7 +79,7 @@ foreach(shader shadow.vert solid.vert solid.frag ground.vert ground.frag glow.ve
     set(generated "${CMAKE_CURRENT_BINARY_DIR}/${shader}.inc")
     add_custom_command(OUTPUT "${generated}"
         COMMAND Vulkan::glslc ${shader_options} --target-env=vulkan1.1 --target-spv=spv1.3 -O -mfmt=c "${source}" -o "${generated}"
-        DEPENDS "${source}" shaders/common.glsl shaders/land.glsl shaders/resolve.glsl shaders/ink.glsl shaders/vespers.glsl
+        DEPENDS "${source}" shaders/common.glsl shaders/mesh_limits.h shaders/land.glsl shaders/resolve.glsl shaders/ink.glsl shaders/vespers.glsl
         VERBATIM)
     target_sources(worlds_runtime PRIVATE "${generated}")
 endforeach()

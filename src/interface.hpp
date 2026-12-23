@@ -21,6 +21,7 @@ struct Display {
     float actualScale{},targetHz{};
     bool architectural{};
     ControllerLayout layout{};
+    glm::ivec2 renderSize{};
 };
 
 enum class Action { None,Resume,Quit,Stats,Fullscreen,Sound,Motion,AA,NextWorld,Lens,View1,View2,View3,View4,View5 };

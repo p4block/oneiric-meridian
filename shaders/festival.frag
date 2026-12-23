@@ -6,9 +6,9 @@ layout(location=2) in vec2 uv;
 layout(location=3) in vec3 tint;
 layout(location=4) flat in uint kind;
 layout(location=0) out vec4 paint;
-layout(binding=4) uniform sampler3D lighting;
+layout(binding=4) uniform Volume lighting;
 layout(binding=12) uniform sampler2D brush;
-layout(binding=13) uniform sampler3D pigments;
+layout(binding=13) uniform Volume pigments;
 
 vec3 enamel(float t) {
     if(t<.16) return vec3(1.,.092,.133);
@@ -129,13 +129,13 @@ void main(){
     float bounce=smoothstep(1.,8.,p.y)+.4;
     body+=vec3(.036,.024,.094)*bounce*sat(stain.a+salt);
     const vec3 origin=vec3(-64,-4,-44),span=vec3(128,80,160);
-    vec2 street=textureLod(lighting,(p+n*.64-origin)/span,0.).gb;
+    vec2 street=sampleVolume(lighting,(p+n*.64-origin)/span,false).gb;
     vec3 margin=min(p-origin,origin+span-p);
     street*=smoothstep(0.,2.,min(margin.x,min(margin.y,margin.z)));
     body*=1.-.6*street.y;
     float bounceLight=street.x*(kind==24u?.23:kind==32u?.58:.81);
     body+=vec3(.95,.39,.115)*bounceLight*(.52+base*.67)*(.93+salt*.73);
-    vec4 cloud=textureLod(pigments,(p+n*1.72-origin)/span,0.);
+    vec4 cloud=sampleVolume(pigments,(p+n*1.72-origin)/span,false);
     body+=cloud.rgb*cloud.a*(.092+.341*base);
     if(kind==31u) body+=cloud.rgb*cloud.a*(.43+.58*salt);
     float glint=pow(reflected,19.)*light;

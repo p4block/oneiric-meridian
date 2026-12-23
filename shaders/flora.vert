@@ -1,6 +1,7 @@
 #version 460
 #include "common.glsl"
 #include "land.glsl"
+#include "mesh_limits.h"
 layout(location=0) out vec2 uv;
 layout(location=1) out vec3 tint;
 const vec2 corners[6]=vec2[](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
@@ -8,7 +9,7 @@ void main(){
     // A sliding grid of flowering cushions. Integer cell identity pins roots
     // to the rock, and only the flexible ends of the stalks move in the wind.
     int id=gl_InstanceIndex;
-    int side=224;
+    const int side=FLOWER_SIDE;
     vec2 cell=floor(eye.xz*5.)+vec2(id%side,id/side)-float(side/2);
     vec3 random=hash32(cell);
     vec2 p=(cell+random.xy)*.2;
@@ -16,7 +17,7 @@ void main(){
     float ground=landHeight(p,cover);
     vec3 root=vec3(p.x,ground-.031,p.y);
     float d=distance(root,eye);
-    float visibility=(1.-smoothstep(13.,21.7,d))*smoothstep(.38,.66,cover.g);
+    float visibility=(1.-smoothstep(13.*side/224.,21.7*side/224.,d))*smoothstep(.38,.66,cover.g);
     if(visibility<.025 || dot(root-eye,forward)<-.32) {
         gl_Position=vec4(0,0,-1,1);
         uv=vec2(0.);

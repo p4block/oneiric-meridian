@@ -22,7 +22,26 @@ layout(std140, set=0, binding=0) uniform Frame {
 layout(binding=1) uniform sampler2D elevations;
 layout(binding=2) uniform sampler2D relief;
 layout(binding=3) uniform sampler2D rocks;
-layout(binding=5) uniform sampler3D vapour;
+#ifdef WORLDS_MOBILE
+#define Volume sampler2DArray
+// Adreno 650 filters 2D slices much faster than the equivalent 3D taps.
+// Interpolate adjacent slices explicitly, wrapping noise but clamping dye.
+vec4 sampleVolume(Volume field,vec3 p,bool wrap) {
+    float size=float(textureSize(field,0).z);
+    float z=p.z*size-.5;
+    float a=floor(z),b=a+1.;
+    if(wrap) {
+        a=mod(a,size);
+        b=mod(b,size);
+    }
+    return mix(textureLod(field,vec3(p.xy,a),0.),textureLod(field,vec3(p.xy,b),0.),fract(z));
+}
+#else
+#define Volume sampler3D
+vec4 sampleVolume(Volume field,vec3 p,bool wrap) { return textureLod(field,p,0.); }
+#endif
+layout(binding=5) uniform Volume vapour;
+vec4 windField(vec3 p) { return sampleVolume(vapour,p,true); }
 layout(binding=11) uniform sampler2DShadow shade;
 float sunVisibility(vec3 position,vec3 normal) {
     vec3 st=(cam.lightClip*vec4(position+normal*.19,1.)).xyz;

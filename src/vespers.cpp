@@ -60,6 +60,7 @@ class Vespers : public Geometry {
     // Strata, spalled corners and a ragged top edge are built into the
     // geometry. A separate, denser relief lives on the surface in the shader.
     void monolith(Pillar s,int cuts) {
+        if(mobileGraphics) cuts=std::max(10,cuts/2);
         const vec2 u=compass(-s.angle),v(-u.y,u.x);
         vec2 half=.5f*vec2(s.width,s.depth);
         float start=floor(s.center).y-2.7f;
@@ -212,6 +213,7 @@ class Vespers : public Geometry {
         vec3 top=p+e+up*h;
         uint32_t cap=point(top,up,xz(top),f);
         int splits=w>.67f?2:w>.302f?1:0;
+        if(mobileGraphics) splits=std::max(0,splits-1);
         for(int i=0;i<count;++i){
             float a=(i+rng.range(-.16f,.16f))*tau/count;
             vec3 axis=u*cosf(a)+v*sinf(a);
@@ -315,6 +317,7 @@ class Vespers : public Geometry {
     }
 
     void detritus(Pillar s,int count) {
+        if(mobileGraphics) count/=4;
         vec2 u=compass(-s.angle),v(-u.y,u.x),h=vec2(s.width,s.depth)*.5f;
         for(int i=0;i<count;++i) {
             vec2 q(rng.range(-1,1),rng.range(-1,1));
@@ -425,10 +428,11 @@ class Vespers : public Geometry {
             bool near=i>=-1 && i<1 && j>=-1 && j<2;
             bool ridge=std::abs(i-.54f*(j-3))<2.1f;
             int groups=near?86:ridge?18:5;
+            if(mobileGraphics) groups=(groups+1)/2;
             for(int k=0;k<groups;++k) {
                 vec2 p=tile+vec2(rng.range(0,32),rng.range(0,32));
                 float sz=near?.023f+.3f*powf(rng.next(),7.f):.04f+.88f*powf(rng.next(),4.f);
-                int count=near?21:8;
+                int count=mobileGraphics ? (near?10:3) : (near?21:8);
                 if(glm::length(p)<1.86f) continue;
                 for(int l=0;l<count;++l) {
                     vec2 d=compass(rng.range(0,tau))*vec2(1.7f,.61f)*square(rng.next());
@@ -465,6 +469,7 @@ class Vespers : public Geometry {
         for(vec3 stone:world.resonators) {
             float y=floor(xz(stone)).y;
             int count=length(xz(stone))<160?438:66;
+            if(mobileGraphics) count/=3;
             for(int k=0;k<count;++k) {
                 float a=rng.range(0,tau);
                 float rise=powf(rng.next(),2.73f);

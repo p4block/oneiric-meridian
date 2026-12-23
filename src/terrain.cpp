@@ -215,7 +215,7 @@ Terrain makeVesperTerrain(uint32_t seed) {
 }
 
 Texels makeCloudMap(uint32_t seed) {
-    constexpr int n=128;
+    constexpr int n=mobileGraphics ? 80 : 128;
     Texels tex(n,n,n);
     rows(n,[&](int z){
         for (int y=0; y<n; ++y) for (int x=0; x<n; ++x) {
@@ -234,7 +234,7 @@ Texels makeCloudMap(uint32_t seed) {
 // A warped cellular stone, crevices and growing clumps. Bake gradient and
 // cavity information once instead of evaluating noise in every fragment.
 Texels makeRockMap(uint32_t seed) {
-    constexpr int n=1024;
+    constexpr int n=mobileGraphics ? 512 : 1024;
     Texels tex(n,n);
     std::vector<vec2> field(n*n);
     rows(n,[&](int y){
