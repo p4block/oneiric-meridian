@@ -1,3 +1,4 @@
+#include "application.hpp"
 #include "audio.hpp"
 #include "interface.hpp"
 #include "openxr.hpp"
@@ -22,7 +23,7 @@ struct Bookmark {
 
 struct Events {
     Events() {
-        SDL_SetAppMetadata("Worlds","0.1.0","org.worlds.visualizer");
+        SDL_SetAppMetadata(appName,"0.1.0",appId);
         SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"pipewire,pulseaudio,alsa",SDL_HINT_DEFAULT);
         if(!SDL_Init(SDL_INIT_EVENTS)) throw std::runtime_error(SDL_GetError());
     }

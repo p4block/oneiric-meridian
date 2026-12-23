@@ -1,3 +1,4 @@
+#include "application.hpp"
 #include "audio.hpp"
 #include "frame_pacer.hpp"
 #include "interface.hpp"
@@ -23,7 +24,7 @@
 
 namespace worlds {
 namespace {
-constexpr std::string_view help=R"(Worlds  /  Native procedural landscapes
+constexpr std::string_view help=R"(  /  Native procedural landscapes
 
   worlds [options]
 
@@ -83,7 +84,7 @@ std::optional<Options> parse(int argc,char** argv){
             if(i+1>=argc) throw std::invalid_argument("Missing value for "+std::string(a));
             return argv[++i];
         };
-        if(a=="--help" || a=="-h") { std::cout<<help; return {}; }
+        if(a=="--help" || a=="-h") { std::cout<<appName<<help; return {}; }
         else if(a=="--list-worlds") {
             for(const auto& item:catalog()) std::cout<<item.id<<"    "<<item.name<<"\n";
             return {};
@@ -267,7 +268,7 @@ std::string filename() {
 
 struct SDLSession {
     SDLSession() {
-        SDL_SetAppMetadata("Worlds","0.1.0","org.worlds.visualizer");
+        SDL_SetAppMetadata(appName,"0.1.0",appId);
         if(SDL_getenv("WAYLAND_DISPLAY"))
             SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER,"wayland,x11",SDL_HINT_DEFAULT);
         SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"pipewire,pulseaudio,alsa",SDL_HINT_DEFAULT);
@@ -281,7 +282,7 @@ void interactive(Options o,World& world,Pilot pilot) {
     SDLSession session;
     SDL_WindowFlags flags=SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if(o.fullscreen) flags|=SDL_WINDOW_FULLSCREEN;
-    auto windowTitle=[&](){ return "Worlds  /  "+std::string(o.world->name); };
+    auto windowTitle=[&](){ return std::format("{}  /  {}",appName,o.world->name); };
     std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> owner(
         SDL_CreateWindow(windowTitle().c_str(),o.graphics.width,o.graphics.height,flags),SDL_DestroyWindow);
     SDL_Window* window=owner.get();
@@ -576,7 +577,7 @@ int main(int argc,char** argv) {
         else interactive(*options,world,pilot);
         return 0;
     } catch(const std::exception& e) {
-        std::cerr<<"Worlds | "<<e.what()<<"\n";
+        std::cerr<<worlds::appName<<" | "<<e.what()<<"\n";
         return 1;
     }
 }

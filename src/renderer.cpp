@@ -1,3 +1,4 @@
+#include "application.hpp"
 #include "renderer.hpp"
 #include "interface.hpp"
 #include "resolution.hpp"
@@ -340,7 +341,7 @@ void Renderer::State::connect(){
     auto extensions=window ? SDL_Vulkan_GetInstanceExtensions(&extCount) : nullptr;
     if (window && !extensions) throw std::runtime_error(SDL_GetError());
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName="Worlds";
+    app.pApplicationName=appName;
     app.applicationVersion=VK_MAKE_VERSION(0,1,0);
     app.apiVersion=VK_API_VERSION_1_3;
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};

@@ -238,7 +238,7 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
         overlay.dim=.52f;
         art.rect(0,0,w,h,ink,.96f);
         art.rect(0,0,w,5,accent);
-        art.label("WORLDS   /   PAUSED",54,67,accent,24);
+        art.label("ONEIRIC MERIDIAN   /   PAUSED",54,67,accent,24);
         art.text(spec.name,52,153,64,ivory,0,"serif",false,w-104);
         art.rect(54,200,w-108,2,muted,.38f);
         auto row=[&](int i,std::string_view key,std::string_view result){

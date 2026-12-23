@@ -1,3 +1,4 @@
+#include "application.hpp"
 #include "openxr.hpp"
 
 #include <algorithm>
@@ -80,7 +81,8 @@ void OpenXR::initialize() {
     if(pico) extensions.push_back(picoExtension);
     if(refreshRate) extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
     XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
-    std::strcpy(info.applicationInfo.applicationName,"Worlds");
+    static_assert(sizeof(appName)<=XR_MAX_APPLICATION_NAME_SIZE);
+    std::strcpy(info.applicationInfo.applicationName,appName);
     info.applicationInfo.applicationVersion=1;
     info.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
     info.enabledExtensionCount=uint32_t(extensions.size());
@@ -106,9 +108,9 @@ void OpenXR::initialize() {
     std::vector<XrEnvironmentBlendMode> modes(count);
     XR_CHECK(xrEnumerateEnvironmentBlendModes(instance,system,stereoType,count,&count,modes.data()));
     if(std::find(modes.begin(),modes.end(),opaque)==modes.end())
-        throw std::runtime_error("Worlds needs an opaque stereo OpenXR display.");
+        throw std::runtime_error("An opaque stereo OpenXR display is required.");
     XR_CHECK(xrEnumerateViewConfigurationViews(instance,system,stereoType,0,&count,nullptr));
-    if(count!=2) throw std::runtime_error("Worlds needs two OpenXR stereo views.");
+    if(count!=2) throw std::runtime_error("Two OpenXR stereo views are required.");
     XrViewConfigurationView views[2]={{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     XR_CHECK(xrEnumerateViewConfigurationViews(instance,system,stereoType,2,&count,views));
     auto& [l,r]=views;
