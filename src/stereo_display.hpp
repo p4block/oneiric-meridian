@@ -8,6 +8,7 @@ namespace worlds {
 // A stereo runtime chooses the GPU and owns the presentation images.
 // The renderer owns the Vulkan handles and all views into those images.
 struct StereoDisplay {
+    uint32_t apiVersion=VK_API_VERSION_1_1;
     VkExtent2D extent{};
     VkFormat format=VK_FORMAT_UNDEFINED;
     std::array<std::vector<VkImage>,2> images;

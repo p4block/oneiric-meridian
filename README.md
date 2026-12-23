@@ -16,7 +16,7 @@ Five explorable worlds, each with its own architecture, weather and sound. The C
 
 ## Build on Linux
 
-You’ll need a C++20 compiler with `std::format`, CMake 3.24+, Ninja, SDL 3.2+, GLM, libpng, pkg-config, Cairo, `glslc` and a Vulkan 1.3 driver with dynamic rendering and synchronization2. SDL prefers Wayland and PipeWire. The shaders are compiled into the executable.
+You’ll need a C++20 compiler with `std::format`, CMake 3.24+, Ninja, SDL 3.2+, GLM, libpng, pkg-config, Cairo, `glslc` and a Vulkan 1.1 or newer driver. SDL prefers Wayland and PipeWire. The shaders are compiled into the executable.
 
 On Arch Linux, install your GPU driver and the following packages. The last package adds optional PC VR support.
 

@@ -101,8 +101,10 @@ void OpenXR::initialize() {
     XrGraphicsRequirementsVulkanKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
     if(enable2) XR_CHECK(XR_FN(xrGetVulkanGraphicsRequirements2KHR)(instance,system,&requirements));
     else XR_CHECK(XR_FN(xrGetVulkanGraphicsRequirementsKHR)(instance,system,&requirements));
-    if(requirements.minApiVersionSupported>XR_MAKE_VERSION(1,3,0))
-        throw std::runtime_error("This OpenXR runtime requires a newer Vulkan version than 1.3.");
+    const auto minimum=requirements.minApiVersionSupported;
+    apiVersion=std::max(VK_API_VERSION_1_1,VK_MAKE_API_VERSION(0,XR_VERSION_MAJOR(minimum),XR_VERSION_MINOR(minimum),0));
+    if(requirements.maxApiVersionSupported<XR_MAKE_VERSION(1,1,0))
+        throw std::runtime_error("The OpenXR runtime must support Vulkan 1.1 or later.");
 
     XR_CHECK(xrEnumerateEnvironmentBlendModes(instance,system,stereoType,0,&count,nullptr));
     std::vector<XrEnvironmentBlendMode> modes(count);

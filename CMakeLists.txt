@@ -8,7 +8,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
+find_package(Vulkan 1.1 REQUIRED COMPONENTS glslc)
 find_package(SDL3 3.2 REQUIRED CONFIG)
 find_package(glm CONFIG REQUIRED)
 find_package(PNG REQUIRED)
@@ -53,7 +53,7 @@ foreach(shader shadow.vert solid.vert solid.frag ground.vert ground.frag glow.ve
     set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}")
     set(generated "${CMAKE_CURRENT_BINARY_DIR}/${shader}.inc")
     add_custom_command(OUTPUT "${generated}"
-        COMMAND Vulkan::glslc --target-env=vulkan1.3 --target-spv=spv1.5 -O -mfmt=c "${source}" -o "${generated}"
+        COMMAND Vulkan::glslc --target-env=vulkan1.1 --target-spv=spv1.3 -O -mfmt=c "${source}" -o "${generated}"
         DEPENDS "${source}" shaders/common.glsl shaders/land.glsl shaders/resolve.glsl shaders/ink.glsl shaders/vespers.glsl
         VERBATIM)
     target_sources(worlds_runtime PRIVATE "${generated}")

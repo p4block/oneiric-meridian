@@ -129,11 +129,14 @@ struct Buffer {
 struct Image {
     VkImage handle{};
     VkImageView view{};
+    VkRenderPass pass{}; // shared by all targets with the same attachments
+    VkFramebuffer framebuffer{};
     VkDeviceMemory memory{};
     VkImageAspectFlags aspect=VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageLayout layout=VK_IMAGE_LAYOUT_UNDEFINED;
     uint32_t levels=1;
     void destroy(VkDevice device) {
+        vkDestroyFramebuffer(device,framebuffer,nullptr);
         vkDestroyImageView(device,view,nullptr);
         if(memory) {
             vkDestroyImage(device,handle,nullptr);
@@ -143,45 +146,42 @@ struct Image {
     }
 };
 struct Sync {
-    VkPipelineStageFlags2 stage;
-    VkAccessFlags2 access;
+    VkPipelineStageFlags stage;
+    VkAccessFlags access;
 };
 Sync syncFor(VkImageLayout layout) {
     switch(layout){
     case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-        return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT};
-    case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
-        return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT};
+        return {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT};
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+        return {VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT};
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-        return {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+        return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT};
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
-        return {VK_PIPELINE_STAGE_2_TRANSFER_BIT,VK_ACCESS_2_TRANSFER_WRITE_BIT};
+        return {VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT};
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-        return {VK_PIPELINE_STAGE_2_TRANSFER_BIT,VK_ACCESS_2_TRANSFER_READ_BIT};
+        return {VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT};
     default:
-        return {VK_PIPELINE_STAGE_2_NONE,VK_ACCESS_2_NONE};
+        return {};
     }
 }
 void barrier(VkCommandBuffer cmd,Image& image, VkImageLayout from,VkImageLayout to,
              uint32_t level, uint32_t levels) {
     const auto src=syncFor(from), dst=syncFor(to);
-    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask=src.stage;
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.srcAccessMask=src.access;
-    b.dstStageMask=dst.stage;
     b.dstAccessMask=dst.access;
     b.oldLayout=from;
     b.newLayout=to;
     b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     b.image=image.handle;
     b.subresourceRange={image.aspect,level,levels,0,1};
-    VkDependencyInfo info{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    info.imageMemoryBarrierCount=1;
-    info.pImageMemoryBarriers=&b;
-    vkCmdPipelineBarrier2(cmd,&info);
+    vkCmdPipelineBarrier(cmd,src.stage ? src.stage : VkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                         dst.stage ? dst.stage : VkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
+                         0,0,nullptr,0,nullptr,1,&b);
 }
 void transition(VkCommandBuffer cmd, Image& image,VkImageLayout to) {
     if(image.layout==to) return;
@@ -277,6 +277,8 @@ struct Renderer::State {
     VkDescriptorSetLayout descriptorLayout{};
     VkDescriptorPool descriptors{};
     VkPipelineLayout pipelineLayout{};
+    struct Pass { VkFormat color; bool depth; VkRenderPass handle; };
+    std::vector<Pass> passes;
     VkPipeline shadowPipeline{},solid{},ground{},waste{},flora{},glow{},atmosphere{},finishPass{};
     VkSampler comparator{},linear{},repeat{},nearest{},anisotropic{};
     VkExtent2D extent{},sceneSize{},capacity{},shadowExtent{};
@@ -319,6 +321,8 @@ struct Renderer::State {
     void updateSets();
     void updateOverlay(Frame& frame,const Overlay* overlay);
     void buildPipelines();
+    VkRenderPass renderPass(VkFormat format,bool useDepth);
+    void framebuffer(Image& target,VkExtent2D size,VkFormat format,Image* z=nullptr);
     VkPipeline pipeline(std::span<const uint32_t> vs,std::span<const uint32_t> fs,
                         VkFormat format,bool useDepth,bool add,
                         std::span<const VkVertexInputAttributeDescription> attributes={},uint32_t stride=0);
@@ -343,7 +347,7 @@ void Renderer::State::connect(){
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName=appName;
     app.applicationVersion=VK_MAKE_VERSION(0,1,0);
-    app.apiVersion=VK_API_VERSION_1_3;
+    app.apiVersion=stereo ? stereo->apiVersion : VK_API_VERSION_1_1;
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo=&app;
     info.ppEnabledExtensionNames=extensions;
@@ -367,11 +371,9 @@ void Renderer::State::connect(){
         if(stereo && candidate!=required) continue;
         VkPhysicalDeviceProperties p;
         vkGetPhysicalDeviceProperties(candidate,&p);
-        if(p.apiVersion<VK_API_VERSION_1_3) continue;
-        VkPhysicalDeviceVulkan13Features modern{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&modern};
-        vkGetPhysicalDeviceFeatures2(candidate,&features);
-        if(!modern.synchronization2 || !modern.dynamicRendering) continue;
+        if(p.apiVersion<app.apiVersion) continue;
+        VkPhysicalDeviceFeatures features{};
+        vkGetPhysicalDeviceFeatures(candidate,&features);
         uint32_t n=0;
         vkGetPhysicalDeviceQueueFamilyProperties(candidate,&n,nullptr);
         std::vector<VkQueueFamilyProperties> families(n);
@@ -386,12 +388,12 @@ void Renderer::State::connect(){
                       p.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU ? 0 : 1;
             if(score>best){
                 best=score; family=i; gpu=candidate; properties=p;
-                hasAnisotropy=features.features.samplerAnisotropy;
+                hasAnisotropy=features.samplerAnisotropy;
                 hasTimings=families[i].timestampValidBits>0;
             }
         }
     }
-    if (!gpu) throw std::runtime_error("No Vulkan 1.3 graphics device with dynamic rendering and synchronization2.");
+    if (!gpu) throw std::runtime_error("No compatible Vulkan graphics queue. Vulkan 1.1 or later is required.");
     std::cout<<"Vulkan | "<<properties.deviceName<<"\n";
     vkGetPhysicalDeviceMemoryProperties(gpu,&memoryInfo);
     float priority=1;
@@ -399,11 +401,9 @@ void Renderer::State::connect(){
     q.queueCount=1;
     q.queueFamilyIndex=family;
     q.pQueuePriorities=&priority;
-    VkPhysicalDeviceVulkan13Features modern{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    modern.dynamicRendering=modern.synchronization2=VK_TRUE;
     VkPhysicalDeviceFeatures features{};
     features.samplerAnisotropy=hasAnisotropy;
-    VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&modern};
+    VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     deviceInfo.queueCreateInfoCount=1;
     deviceInfo.pQueueCreateInfos=&q;
     deviceInfo.pEnabledFeatures=&features;
@@ -604,6 +604,7 @@ void Renderer::State::upload() {
         shadowExtent={width,shadowSize};
         shadowMap=image({width,shadowSize,1},depthFormat,
                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+        framebuffer(shadowMap,shadowExtent,VK_FORMAT_UNDEFINED);
     }
     auto seed=world->seed;
     std::future<Texels> patina;
@@ -653,15 +654,11 @@ void Renderer::State::upload() {
     clouds=map(air.get());
     rockMap=map(stone.get());
 
-    VkMemoryBarrier2 uploaded{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    uploaded.srcStageMask=VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    uploaded.srcAccessMask=VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    uploaded.dstStageMask=VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
-    uploaded.dstAccessMask=VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_2_INDEX_READ_BIT;
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.memoryBarrierCount=1;
-    di.pMemoryBarriers=&uploaded;
-    vkCmdPipelineBarrier2(cmd,&di);
+    VkMemoryBarrier uploaded{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    uploaded.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    uploaded.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                         0,1,&uploaded,0,nullptr,0,nullptr);
     VK_CHECK(vkEndCommandBuffer(cmd));
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount=1;
@@ -705,6 +702,60 @@ void Renderer::State::updateSets() {
         }
         vkUpdateDescriptorSets(device,writes.size(),writes.data(),0,nullptr);
     }
+}
+
+// Vulkan 1.1 render passes work on the original XR2 as well as desktop.
+// Layout transitions stay explicit, shared with texture and history uploads.
+VkRenderPass Renderer::State::renderPass(VkFormat format,bool useDepth) {
+    for(auto pass:passes)
+        if(pass.color==format && pass.depth==useDepth) return pass.handle;
+    VkAttachmentDescription attachments[2]{};
+    uint32_t count=0;
+    auto attachment=[&](VkFormat type,VkImageLayout layout) {
+        auto& a=attachments[count];
+        a.format=type;
+        a.samples=VK_SAMPLE_COUNT_1_BIT;
+        a.loadOp=useDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a.initialLayout=a.finalLayout=layout;
+        return VkAttachmentReference{count++,layout};
+    };
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+    VkAttachmentReference rgb{},z{};
+    if(format!=VK_FORMAT_UNDEFINED) {
+        rgb=attachment(format,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        subpass.colorAttachmentCount=1;
+        subpass.pColorAttachments=&rgb;
+    }
+    if(useDepth) {
+        z=attachment(depthFormat,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        subpass.pDepthStencilAttachment=&z;
+    }
+    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    info.attachmentCount=count;
+    info.pAttachments=attachments;
+    info.subpassCount=1;
+    info.pSubpasses=&subpass;
+    VkRenderPass handle{};
+    VK_CHECK(vkCreateRenderPass(device,&info,nullptr,&handle));
+    passes.push_back({format,useDepth,handle});
+    return handle;
+}
+
+void Renderer::State::framebuffer(Image& target,VkExtent2D size,VkFormat format,Image* z) {
+    target.pass=renderPass(format,z || format==VK_FORMAT_UNDEFINED);
+    VkImageView views[]={target.view,z ? z->view : VK_NULL_HANDLE};
+    VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    info.renderPass=target.pass;
+    info.attachmentCount=z ? 2 : 1;
+    info.pAttachments=views;
+    info.width=size.width;
+    info.height=size.height;
+    info.layers=1;
+    VK_CHECK(vkCreateFramebuffer(device,&info,nullptr,&target.framebuffer));
 }
 
 VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<const uint32_t> fs,
@@ -754,10 +805,8 @@ VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<cons
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount=2;
     dynamic.pDynamicStates=states;
-    VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    ri.colorAttachmentCount=blendInfo.attachmentCount; ri.pColorAttachmentFormats=&format;
-    if(useDepth) ri.depthAttachmentFormat=depthFormat;
-    VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,&ri};
+    VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    ci.renderPass=renderPass(format,useDepth);
     ci.layout=pipelineLayout;
     ci.stageCount=fs.empty() ? 1 : 2;
     ci.pStages=stages;
@@ -918,37 +967,33 @@ void Renderer::State::updateTargets(){
     auto usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
     color=image(size,sceneFormat,usage);
     depth=image(size,depthFormat,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-    for(auto& frame:frames) frame.history=image(size,historyFormat,usage);
+    framebuffer(color,capacity,sceneFormat,&depth);
+    for(auto& frame:frames) {
+        frame.history=image(size,historyFormat,usage);
+        framebuffer(frame.history,capacity,historyFormat);
+    }
+    for(auto& output:outputs) framebuffer(output,extent,outputFormat);
     updateSets();
     dirty=false;
     historyValid=false;
 }
 
 namespace {
-void beginPass(VkCommandBuffer cmd, VkExtent2D size, Image& target,Image* depth=nullptr) {
-    if(target.layout==VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
-        barrier(cmd,target,target.layout,target.layout,0,1);
-    else transition(cmd,target,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    color.imageLayout=target.layout;
-    color.imageView=target.view;
-    color.loadOp=depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    color.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingAttachmentInfo zbuf{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nullptr) {
+    auto layout=target.aspect==VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                                        : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if(target.layout==layout) barrier(cmd,target,layout,layout,0,1);
+    else transition(cmd,target,layout);
+    if(depth) transition(cmd,*depth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    // Reversed Z clears to zero, as do the scene color and coverage.
+    const VkClearValue clear[2]{};
+    VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    info.renderPass=target.pass;
+    info.framebuffer=target.framebuffer;
     info.renderArea.extent=size;
-    info.layerCount=1;
-    info.colorAttachmentCount=1;
-    info.pColorAttachments=&color;
-    if(depth){
-        transition(cmd,*depth,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
-        zbuf.imageLayout=depth->layout;
-        zbuf.imageView=depth->view;
-        zbuf.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
-        zbuf.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-        info.pDepthAttachment=&zbuf;
-    }
-    vkCmdBeginRendering(cmd,&info);
+    info.clearValueCount=depth ? 2 : 1;
+    info.pClearValues=clear;
+    vkCmdBeginRenderPass(cmd,&info,VK_SUBPASS_CONTENTS_INLINE);
     VkViewport viewport{0,0,float(size.width),float(size.height),0,1};
     vkCmdSetViewport(cmd,0,1,&viewport);
     vkCmdSetScissor(cmd,0,1,&info.renderArea);
@@ -957,27 +1002,14 @@ void beginPass(VkCommandBuffer cmd, VkExtent2D size, Image& target,Image* depth=
 // The sun and architecture are stationary. A depth-only pass once per
 // world supplies shadows to both the terrain and structural materials.
 void Renderer::State::castShadows(VkCommandBuffer cmd){
-    transition(cmd,shadowMap,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
-    VkRenderingAttachmentInfo depthTarget{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depthTarget.imageView=shadowMap.view;
-    depthTarget.imageLayout=shadowMap.layout;
-    depthTarget.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depthTarget.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    info.renderArea.extent=shadowExtent;
-    info.layerCount=1;
-    info.pDepthAttachment=&depthTarget;
-    vkCmdBeginRendering(cmd,&info);
-    VkViewport viewport{0,0,float(shadowExtent.width),float(shadowExtent.height),0,1};
-    vkCmdSetViewport(cmd,0,1,&viewport);
-    vkCmdSetScissor(cmd,0,1,&info.renderArea);
+    beginPass(cmd,shadowExtent,shadowMap);
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,shadowPipeline);
     VkDeviceSize offset=0;
     vkCmdBindVertexBuffers(cmd,0,1,&solidVertices.handle,&offset);
     vkCmdBindIndexBuffer(cmd,solidIndices.handle,0,VK_INDEX_TYPE_UINT32);
     auto end=world->mesh.shadowIndexCount;
     vkCmdDrawIndexed(cmd,end?end:uint32_t(world->mesh.indices.size()),1,0,0,0);
-    vkCmdEndRendering(cmd);
+    vkCmdEndRenderPass(cmd);
     transition(cmd,shadowMap,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 void Renderer::State::renderScene(VkCommandBuffer cmd,const Camera& camera){
@@ -1021,7 +1053,7 @@ void Renderer::State::renderScene(VkCommandBuffer cmd,const Camera& camera){
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,glow);
     vkCmdBindVertexBuffers(cmd,0,1,&sparks.handle,&offset);
     vkCmdDraw(cmd,3,uint32_t(world->mesh.sparks.size()),0,0);
-    vkCmdEndRendering(cmd);
+    vkCmdEndRenderPass(cmd);
     transition(cmd,color,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     transition(cmd,depth,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
@@ -1164,26 +1196,26 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
     std::memcpy(frame.uniform.mapped,&data,sizeof(data));
     if(hasTimings) {
         vkCmdResetQueryPool(cmd,frame.timestamps,0,4);
-        vkCmdWriteTimestamp2(cmd,VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,frame.timestamps,0);
+        vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,frame.timestamps,0);
     }
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&frame.set,0,nullptr);
     if(shadowsDirty) { castShadows(cmd); shadowsDirty=false; }
     renderScene(cmd,camera);
-    if(hasTimings) vkCmdWriteTimestamp2(cmd,VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,frame.timestamps,1);
+    if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,1);
     transition(cmd,frames[i^1].history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     beginPass(cmd,sceneSize,frame.history);
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,atmosphere);
     vkCmdDraw(cmd,3,1,0,0);
-    vkCmdEndRendering(cmd);
+    vkCmdEndRenderPass(cmd);
     transition(cmd,frame.history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if(hasTimings) vkCmdWriteTimestamp2(cmd,VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,frame.timestamps,2);
+    if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,2);
 
     auto& out=outputs[index];
     beginPass(cmd,extent,out);
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,finishPass);
     vkCmdDraw(cmd,3,1,0,0);
-    vkCmdEndRendering(cmd);
-    if(hasTimings) vkCmdWriteTimestamp2(cmd,VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,frame.timestamps,3);
+    vkCmdEndRenderPass(cmd);
+    if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,3);
 
     if((pixels || !capture.empty()) && canCapture){
         if(!readback.handle)
@@ -1271,6 +1303,7 @@ Renderer::State::~State(){
         gridVertices.destroy(device);
         gridIndices.destroy(device);
         shadowMap.destroy(device);
+        for(auto pass:passes) vkDestroyRenderPass(device,pass.handle,nullptr);
         vkDestroyDevice(device,nullptr);
     }
     if(surface) SDL_Vulkan_DestroySurface(instance,surface,nullptr);
