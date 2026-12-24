@@ -1,17 +1,56 @@
 # Stereo rendering
 
-The [Android build](../android/README.md) requests fixed foveation and uses Snapdragon GSR 1 below the OpenXR output size. Adaptive stereo starts at 62.5% per axis to avoid a burst of expensive frames when entering a world. The default ceiling is 100%. The PC VR build keeps its usual rendering settings unless you pass `--foveated` or `--multiview`. Both switches can be used together. The startup log reports the active path.
+The [Android build](../android/README.md#quality-controls) defaults to uniform shading and temporal upscaling on a PICO 4 with OpenXR frame synthesis. The app supplies 36 frames per second on the tested 72 Hz headset. Native cadence starts with fixed foveation and Snapdragon GSR 1. Pause with the left stick to compare the two modes with **A** or change the shading pattern with **B**.
+
+The PC VR build keeps its usual rendering settings unless you pass `--foveated` or `--multiview`. Both switches can be used together. The startup log reports the active path.
+
+## Frame synthesis
+
+The standalone [OpenXR client](../src/openxr.cpp) requests a relaxed frame interval through [XR_EXT_frame_synthesis](https://registry.khronos.org/OpenXR/specs/1.1/html/xrspec.html#XR_EXT_frame_synthesis). The runtime controls the cadence. The PICO 4 on PICO OS 5.13.7 requested 376 × 376 motion and depth images for each eye alongside a 1504 × 1504 color image. Missing extension support, image sizes or formats leave the app at native cadence.
+
+The [motion pass](../shaders/motion.frag) reconstructs each ray without scene jitter. It evaluates current minus previous normalized device coordinates at the resolved depth. Physical tracking stays in the submitted OpenXR views. The app also reports the locomotion it added to that tracking. Camera cuts reset history. Independently animated objects, transparent effects and newly uncovered surfaces can still produce artifacts in generated frames.
+
+Looking up moves stationary landmarks down the rendered image. The PICO 4 tested here needed `motionVectorScale.y = -1` at submission to keep generated frames moving in the same direction. This adjustment affects only the compositor's vertical motion input. To compare the original sign, press **X** while paused with frame synthesis active. The guide and stats follow the head and use zero motion at the panel depth.
+
+In an 80-frame Afterimage run, the PICO log reported `FPS=36/72`, `AppSW=on` and zero late frames in the final reporting interval. After 32 warmup pairs, the median GPU time for both eyes was **22.32 ms** and the 95th percentile was **22.72 ms**. The scene reached **1174 × 1174** per eye. These are short measurements from the causeway. Resolution and delivered cadence vary with viewpoint, clocks and temperature.
 
 ## What changes in the image
 
 - **Fixed foveation** preserves the center of both eyes at the current scene scale. The [shading pattern](../src/foveation.hpp) accounts for asymmetric field angles and the directions of the two lenses. It normally requests full rate to about 23° from straight ahead, then 2 × 1 or 1 × 2, then 2 × 2 beyond about 37°. On Adreno it goes directly to 2 × 2 outside the protected region. The pattern stays fixed to the headset as you look around with your eyes.
-- **Adaptive resolution** still changes the whole scene size when the GPU is overloaded. The renderer prepares a map for each scale before the first stereo pair. Each map covers both eyes, including GPUs that only accept one layer in the shading attachment.
+- **Adaptive resolution** changes the whole scene size. With synthesis, the initial scale is 78.125% in Afterimage, 56.25% in Vespers and 71.875% elsewhere. Native cadence starts at 62.5%. The default range is 50–100% per axis. The renderer prepares maps for each scale plus a uniform map so the shading mode can change mid-session.
+- **[Temporal upscaling](../shaders/reconstruct.frag)** keeps each eye's history at output resolution across scene scale changes. Sixteen jitter positions accumulate thin details. Depth and relative parallax identify newly revealed surfaces. A local color limit reduces trailing glows during translation. In Afterimage, bright filaments also use [pixel coverage](../shaders/afterimage.frag) over the opaque architecture.
 - **Multiview** draws the geometry for both eyes into two layers of color and depth. Culling keeps anything visible to either eye. Each eye retains its own projection, atmosphere, temporal history and OpenXR image. Both modes use one queue submission per stereo pair.
-- **[Snapdragon GSR 1](https://github.com/SnapdragonGameStudios/snapdragon-gsr/tree/d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e/sgsr/v1)** runs after temporal AA in the mobile final pass. The [shader](../shaders/sgsr.glsl) uses green for luminance, keeps depth in history alpha and uses the VR edge threshold of 4/255. Full-precision arithmetic avoids a checkerboard seen on high-contrast edges on the original XR2. With foveation, GSR fades into bilinear filtering between 25° and 34°. Reconstruction is bypassed at 1:1. The app requests no compositor sharpening or external upscaler. [Qualcomm license](../licenses/sgsr.txt).
+- **[Snapdragon GSR 1](https://github.com/SnapdragonGameStudios/snapdragon-gsr/tree/d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e/sgsr/v1)** enlarges the scene after temporal AA when temporal upscaling is off. The [shader](../shaders/sgsr.glsl) ramps sharpening up gradually above the 4/255 edge threshold. With foveation it transitions to filtering the larger peripheral fragments between about 17° and 26°. That peripheral filter stays active at 1:1. The app requests no compositor sharpening. [Qualcomm license](../licenses/sgsr.txt).
 
 The [Vulkan setup](../src/shading_rate.cpp) checks for [EXT fragment density maps](https://docs.vulkan.org/samples/latest/samples/extensions/fragment_density_map/README.html) with regular, non-subsampled targets. The driver determines the actual density and tile boundaries. The other supported path uses [KHR fragment shading rate](https://docs.vulkan.org/samples/latest/samples/extensions/fragment_shading_rate/README.html) attachments. Both apply to geometry and atmosphere, leaving shadows, the separate powder volume pass, the final image and the interface alone. If neither path is available, shading stays uniform. Multiview has an independent capability check.
 
-## PICO 4 measurements
+## Temporal stability
+
+Run the [USB benchmark](../android/README.md#benchmark-over-usb-with-the-display-asleep) after building the APK. These commands exercise one eye pair at the Afterimage spawn. The explicit scale reproduces the 1174-pixel scene width of the adaptive app on a uniform offscreen surface.
+
+```sh
+for test in still turn pitch sway scale
+do
+  ./android/bench.sh --csv "captures/afterimage-$test.csv" --world afterimage --view 1 \
+    --pico4 --vary-scale --scale .7805851 --frames 32 --synthesis --taau --stability "$test"
+done
+```
+
+The [test](../tests/stability.hpp) freezes animation, keeps jitter active, warms up for 64 pairs and reads both eyes after reconstruction. A known rotation maps each ray back to the preceding image. The table averages the two eyes' root-mean-square luma differences in the central 20°, in levels out of 255. Smaller values mean less frame-to-frame change. Turning and pitching use about 3°/s, with twice the angular step per submitted frame at half rate. Sway oscillates by about 0.07°. The scale test changes scene size by 1/32 of the output after 16 pairs.
+
+| PICO 4, Afterimage | Earlier foveated GSR, 752 px | Updated foveated GSR, 752 px | Uniform TAAU, 1174 px |
+| --- | ---: | ---: | ---: |
+| Still | 2.61 | 0.63 | 0.58 |
+| Turn | 5.18 | 1.19 | 1.40 |
+| Pitch | — | — | 1.42 |
+| Sway | 3.08 | 0.82 | 1.15 |
+| Scale change | 2.62 | 0.72 | 0.57 |
+
+Softening an image can also lower the error. During the turn, central edge strength rose from 9.24 to 12.99 with uniform TAAU, while the fraction of central pixels changing by over 16.5 luma levels fell from 1.76% to 0.16%. The CSV also records mean absolute error and the same measures in the 26–44° ring. Use `--no-taa` without synthesis for a spatial-only control.
+
+`--synthesis` checks motion and depth in both eyes for a cut, a stationary view, translation with yaw, and pitch in both directions. The offscreen test measures the application's images and raw Vulkan vectors before lens distortion and compositor processing. Checking generated frames and the vertical sign still requires the headset.
+
+## Earlier PICO 4 measurements at native cadence
 
 The PICO 4 running PICO OS 5.13.7 reported a 1504 × 1504 recommended image per eye, a 2560 × 2560 maximum and 72 Hz in the measured OpenXR session. The [USB benchmark](../android/README.md#benchmark-over-usb-with-the-display-asleep) runs the renderer on the headset’s Adreno 650 with the display asleep. It excludes tracking, compositor work, UI and frame pacing.
 
