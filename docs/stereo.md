@@ -24,6 +24,14 @@ In an 80-frame Afterimage run, the PICO log reported `FPS=36/72`, `AppSW=on` and
 
 The [Vulkan setup](../src/shading_rate.cpp) checks for [EXT fragment density maps](https://docs.vulkan.org/samples/latest/samples/extensions/fragment_density_map/README.html) with regular, non-subsampled targets. The driver determines the actual density and tile boundaries. The other supported path uses [KHR fragment shading rate](https://docs.vulkan.org/samples/latest/samples/extensions/fragment_shading_rate/README.html) attachments. Both apply to geometry and atmosphere, leaving shadows, the separate powder volume pass, the final image and the interface alone. If neither path is available, shading stays uniform. Multiview has an independent capability check.
 
+### Vespers on Adreno
+
+On the PICO 4, walking up the first bank in Vespers could corrupt one eye and eventually end the OpenXR session. The kernel reported Adreno GPU hangs before the swapchain acquisition failed. An offscreen replay of both eye poses reproduced the hangs without the compositor.
+
+The app normally attaches a full-density map in uniform mode so the player can switch profiles while paused. In Vespers, the Adreno geometry pass now omits the EXT density attachment entirely. The atmosphere can still use it. Changing worlds reuses the color and depth images and rebuilds the scene framebuffers if their attachment list changes.
+
+The same 574 stereo pairs completed without GPU faults in both uniform and foveated mode after this change. The [USB benchmark](../android/README.md#benchmark-over-usb-with-the-display-asleep) includes a synthetic forward walk for regression testing. A perfectly level camera missed the original fault.
+
 ## Temporal stability
 
 Run the [USB benchmark](../android/README.md#benchmark-over-usb-with-the-display-asleep) after building the APK. These commands exercise one eye pair at the Afterimage spawn. The explicit scale reproduces the 1174-pixel scene width of the adaptive app on a uniform offscreen surface.

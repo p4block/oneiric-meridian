@@ -292,7 +292,7 @@ int main(int argc,char** argv) try {
     using namespace worlds;
     using Clock=std::chrono::steady_clock;
     int count=96,size=1504,view=0;
-    bool motion=false,stats=false,vary=false,pico4=false,synthesis=false;
+    bool motion=false,walk=false,stats=false,vary=false,pico4=false,synthesis=false;
     fs::path capture,csv;
     std::string_view worldId,stability;
     RenderSettings settings;
@@ -312,7 +312,7 @@ int main(int argc,char** argv) try {
         if(arg=="--help") {
             std::cout<<"bench_stereo --csv FILE [--frames N] [--world ID] [--view N] [--size SIDE]\n"
                      <<"  [--scale 0.5..1] [--multiview] [--foveated] "<<(mobileGraphics ? "[--gsr] [--synthesis] [--taau] " : "")
-                     <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--pico4] [--motion] [--vary-scale] [--capture DIR]\n"
+                     <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--pico4] [--motion|--walk] [--vary-scale] [--capture DIR]\n"
                      <<"  [--stability still|turn|pitch|sway|scale] [--no-taa]\n";
             return 0;
         }
@@ -339,6 +339,7 @@ int main(int argc,char** argv) try {
         else if(arg=="--vary-scale") vary=true;
         else if(arg=="--pico4") pico4=true;
         else if(arg=="--motion") motion=true;
+        else if(arg=="--walk") walk=true;
         else if(arg=="--no-taa") settings.temporal=false;
         else if(arg=="--stability") {
             stability=next();
@@ -349,6 +350,8 @@ int main(int argc,char** argv) try {
         else throw std::invalid_argument("Unknown option "+std::string(arg));
     }
     if(csv.empty()) throw std::invalid_argument("Specify --csv FILE.");
+    if(walk && (motion || !stability.empty()))
+        throw std::invalid_argument("Use --walk without --motion or --stability.");
     if(synthesis && !settings.temporal) throw std::invalid_argument("Synthesis requires temporal history.");
     if(settings.temporalUpscale && (!synthesis || settings.foveated || settings.gsr))
         throw std::invalid_argument("Use --taau with --synthesis, uniform shading and no --gsr.");
@@ -359,7 +362,7 @@ int main(int argc,char** argv) try {
     std::ofstream out(csv);
     out.exceptions(std::ios::badbit|std::ios::failbit);
     out<<"profile,world,view,render_px,output_px,multiview,gsr,foveated,pairs,";
-    if(stability.empty()) out<<"draws,record_ms,scene_ms,air_ms,finish_ms,gpu_ms,gpu_p95_ms,wall_ms,projection,motion,vary_scale,taa,synthesis,taau\n";
+    if(stability.empty()) out<<"draws,record_ms,scene_ms,air_ms,finish_ms,gpu_ms,gpu_p95_ms,wall_ms,projection,motion,vary_scale,taa,synthesis,taau,walk\n";
     else out<<"projection,taa,test,eye,center_mae,center_rms,center_flash_pct,center_edge_rms,"
               "outer_mae,outer_rms,outer_flash_pct,outer_edge_rms,synthesis,taau\n";
     if(!capture.empty()) fs::create_directories(capture);
@@ -376,9 +379,13 @@ int main(int argc,char** argv) try {
         world=createWorld(spec);
         auto initial=settings;
         if(vary) initial.scale=1.f; // force a larger allocation than the active viewport
+        // PICO keeps the density map available for the pause menu even
+        // when the current profile uses uniform shading.
+        if(walk && pico4) initial.foveated=true;
         if(!renderer) renderer=std::make_unique<Renderer>(nullptr,world,initial,&display);
         else renderer->setWorld(world);
         auto& r=*renderer;
+        if(walk) r.setFoveation(settings.foveated);
         r.resize(size,size,settings.scale);
         if(settings.foveated && !r.settings().foveated) throw std::runtime_error("Foveation unavailable.");
         if(settings.multiview && !r.settings().multiview) throw std::runtime_error("Multiview unavailable.");
@@ -469,9 +476,14 @@ int main(int argc,char** argv) try {
                     float scale=i<warmup-2 ? .5f+float(i%17)/32.f : settings.scale;
                     r.resize(size,size,scale);
                 }
-                float t=float(i)/72.f;
+                float dt=synthesis ? 1.f/36 : 1.f/72;
+                float t=walk ? 3.f+std::max(0,i-warmup)*dt : float(i)/72.f;
                 for(int eye=0;eye<2;++eye) {
                     eyes[eye].orientation=glm::angleAxis(pilot.pitch,vec3(1,0,0));
+                    // A level, axis-aligned camera missed the Adreno hang
+                    // on the first bank in Vespers. Use a slight pitch and roll.
+                    if(walk) eyes[eye].orientation=glm::angleAxis(glm::radians(-4.f),vec3(1,0,0))
+                                                 *glm::angleAxis(glm::radians(-3.f),vec3(0,0,1));
                     if(motion) {
                         float yaw=.25f*sinf(t*3.f)+(eye ? -.07f : .07f);
                         eyes[eye].orientation=glm::angleAxis(yaw,vec3(0,1,0))*eyes[eye].orientation;
@@ -479,6 +491,10 @@ int main(int argc,char** argv) try {
                     }
                 }
                 rig.track(pilot,eyes);
+                if(walk && i>=warmup) {
+                    Input input{.move={0,1}};
+                    pilot.advance(world,pilot.flying ? rig.flightInput(input) : input,dt);
+                }
                 indices=display.acquire(unsigned(i));
                 r.drawStereo(rig.cameras(pilot,eyes),indices,t,overlay);
                 if(i>=warmup) {
@@ -495,14 +511,16 @@ int main(int argc,char** argv) try {
             double wall=std::chrono::duration<double,std::milli>(Clock::now()-start).count()/count;
             r.finish();
             if(total.empty()) throw std::runtime_error("GPU timestamps unavailable.");
-            if(total.size()!=size_t(count))
+            if(total.size()!=size_t(count)) {
                 std::cerr<<spec.id<<" view "<<vi+1<<" | missing "<<count-total.size()<<" GPU samples\n";
-            out<<std::format("{},{},{},{},{},{},{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{},{},{},{},{},{}\n",
+                if(walk) throw std::runtime_error("Incomplete walk. Check the device log for GPU faults.");
+            }
+            out<<std::format("{},{},{},{},{},{},{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{},{},{},{},{},{},{}\n",
                 mobileGraphics?"mobile":"desktop",spec.id,vi+1,r.renderSize().x,size,
                 int(r.settings().multiview),int(settings.gsr),int(r.settings().foveated),total.size(),
                 percentile(draws,.5),percentile(record,.5),percentile(scene,.5),percentile(air,.5),
                 percentile(finish,.5),percentile(total,.5),percentile(total,.95),wall,
-                pico4?"pico4":"asymmetric",int(motion),int(vary),int(settings.temporal),int(synthesis),int(settings.temporalUpscale));
+                pico4?"pico4":"asymmetric",int(motion),int(vary),int(settings.temporal),int(synthesis),int(settings.temporalUpscale),int(walk));
             out.flush();
             if(!capture.empty()) for(int eye=0;eye<2;++eye)
                 display.capture(display.images[eye][indices[eye]],capture/std::format("{}-{}-{}.{}",spec.id,vi+1,eye,imageExtension));

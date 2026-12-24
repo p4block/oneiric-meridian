@@ -30,9 +30,9 @@ adb -d shell am start -a android.intent.action.MAIN -c android.intent.category.L
   -p io.github.p4block.oneiricmeridian
 ```
 
-Open **Oneiric Meridian** from the headset’s app library on subsequent runs. Check **Unknown Sources** if the launcher groups sideloaded VR apps separately. The first launch generates the meadow and its textures. Press **Y** once to visit Afterimage.
+Open **Oneiric Meridian** from the headset’s app library on subsequent runs. On the tested PICO 4 with PICO OS 5.13.7, look in **Third Party**. Some launchers call this **Unknown Sources**. The first launch generates the meadow and its textures. Press **Y** once to visit Afterimage.
 
-The APK includes a name and PNG icon on the application, launch activity and intent filter. The headset controls where it lists USB installs. For private distribution through the App Library, PICO also offers a [Test Channel](https://developer.picoxr.com/document/distribute/use-the-testing-channel/).
+Android resolves the name and PNG icon from the APK. The stock PICO launcher still showed the USB install without artwork in **Third Party**. PICO also offers a private [Test Channel](https://developer.picoxr.com/document/distribute/use-the-testing-channel/) for distribution through the App Library.
 
 | PICO controller | Action |
 | --- | --- |
@@ -60,6 +60,8 @@ Click the **left stick** to pause. Change a setting below, then click the left s
 | **Click right stick** | Show or hide performance stats |
 
 Uniform shading with temporal upscaling is the default with synthesis. Native cadence starts with fixed foveation and GSR. The two modes remember their shading choices independently until you quit. If a rapid turn or a moving object shows artifacts, try native cadence with **A**.
+
+On Adreno GPUs using EXT density maps, Vespers always draws geometry at full density at the current scene resolution. **B** still controls foveation for the atmosphere in this world. This avoids a [GPU hang on the PICO 4](../docs/stereo.md#vespers-on-adreno).
 
 ## Performance overlay
 
@@ -108,6 +110,8 @@ After the first build, quit the game, leave USB debugging connected and run
 ./android/bench.sh --csv captures/both.csv --pico4 --vary-scale --scale .5 --frames 64 --gsr --foveated --multiview
 ./android/bench.sh --csv captures/pitch.csv --world afterimage --view 1 --pico4 --vary-scale \
   --scale .7805851 --frames 32 --synthesis --taau --stability pitch
+./android/bench.sh --csv captures/walk.csv --world vespers --view 1 --pico4 --vary-scale \
+  --scale .5 --frames 432 --synthesis --taau --walk
 ```
 
 The script builds a separate ARM64 executable, runs it in a temporary directory on the headset, pulls the results to the PC and removes the temporary files. It leaves the installed APK alone. Each run uses the real Vulkan renderer with repeatable eye poses and scene animation across all 25 viewpoints. Flags are opt-in. The output defaults to 1504 × 1504 per eye. GPU time covers both eyes, excluding the OpenXR compositor, tracking, UI and frame pacing. Use the in-app test above to check actual frame delivery.
@@ -115,6 +119,8 @@ The script builds a separate ARM64 executable, runs it in a temporary directory 
 Use `--pico4` for the measured PICO 4 frusta and `--vary-scale` to change resolution during warmup while keeping the same full-size images as the adaptive app. Timing starts at the requested scale. Omitting `--vary-scale` allocates smaller images at reduced scales, which can change how Adreno groups shading tiles.
 
 For a quick check, add `--world long-quiet --view 1`. Add `--capture captures/eyes` for a lossless RGBA PAM file per eye and view, taken after timing. Use `--motion` for a synthetic turn with translation and canted eye projections.
+
+Use `--walk` to hold forward after warmup with a slight head tilt. The pilot moves at 36 simulation steps per second with synthesis and 72 otherwise. Combining `--walk` with `--pico4` requests the same density map support as the app, even in uniform mode. The walk fails if a timed GPU sample is missing.
 
 Use `--synthesis` to validate depth and motion buffers on the GPU. Add `--taau` for the default quality path. The [stability tests](../docs/stereo.md#temporal-stability) measure changes in the rendered image before headset compositing.
 

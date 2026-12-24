@@ -52,8 +52,9 @@ void OpenXR::check(XrResult result,const char* operation) const {
     if(name.starts_with("XR_FN(")) name.erase(0,6);
     name=name.substr(0,name.find_first_of("()"));
     std::string desc="OpenXR "+name+" failed ("+message+").";
-    if(!instance || result==XR_ERROR_RUNTIME_FAILURE ||
-       result==XR_ERROR_INSTANCE_LOST || result==XR_ERROR_SESSION_LOST)
+    // Once a session has started, a failed swapchain operation can also
+    // follow a GPU fault. Loader setup advice is only useful at startup.
+    if(!instance || (!session && result==XR_ERROR_RUNTIME_FAILURE))
         desc+=" "+std::string(connectionHelp);
     throw std::runtime_error(desc);
 }

@@ -70,8 +70,12 @@ struct Image {
     VkImageAspectFlags aspect=VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageLayout layout=VK_IMAGE_LAYOUT_UNDEFINED;
     uint32_t levels=1,layers=1;
-    void destroy(VkDevice device) {
+    void releaseFramebuffers(VkDevice device) {
         for(auto fb:framebuffers) vkDestroyFramebuffer(device,fb,nullptr);
+        framebuffers.clear();
+    }
+    void destroy(VkDevice device) {
+        releaseFramebuffers(device);
         for(auto eye:eyeViews) vkDestroyImageView(device,eye,nullptr);
         vkDestroyImageView(device,view,nullptr);
         if(memory) {
@@ -226,7 +230,12 @@ struct Renderer::State {
     VkDescriptorPool descriptors{};
     VkPipelineLayout pipelineLayout{};
     struct Pass { VkFormat color; bool depth{},foveated{},history{}; VkRenderPass handle{}; };
-    Pass scenePass() const { return {sceneFormat,true,config.foveated}; }
+    Pass scenePass() const {
+        // On the PICO 4, even an all-ones EXT density map can hang the
+        // Adreno 650 in Vespers' geometry pass. Keep the viewport and
+        // depth at scene resolution. The atmosphere can still use its map.
+        return {sceneFormat,true,config.foveated && !(vespers() && adrenoDensity())};
+    }
     Pass airPass() const { return {historyFormat,false,config.foveated}; }
     ShadingRate rate;
     VkExtent2D mapSize{};
@@ -960,12 +969,13 @@ void Renderer::State::buildPipelines(){
     };
     // A non-multiview device must never load a module with the MultiView capability.
 #define SCENE_SHADER(name) (config.multiview ? std::span<const uint32_t>(spv::mv_##name) : std::span<const uint32_t>(spv::name))
-    if(!shadowPipeline) {
+    if(!shadowPipeline)
         shadowPipeline=pipeline(spv::shadow_vert,{},{VK_FORMAT_UNDEFINED,true},Blend::Opaque,gridAttrs,sizeof(Vertex));
+    if(meadow() && !ground) {
         ground=pipeline(SCENE_SHADER(ground_vert),SCENE_SHADER(ground_frag),scenePass(),Blend::Opaque,gridAttrs,sizeof(vec3));
-        glow=pipeline(SCENE_SHADER(glow_vert),spv::glow_frag,scenePass(),Blend::Add,lightAttrs,sizeof(Spark));
         flora=pipeline(SCENE_SHADER(flora_vert),spv::flora_frag,scenePass());
     }
+    glow=pipeline(SCENE_SHADER(glow_vert),spv::glow_frag,scenePass(),Blend::Add,lightAttrs,sizeof(Spark));
     if(vespers()) {
         solid=pipeline(SCENE_SHADER(vespers_vert),SCENE_SHADER(vespers_frag),scenePass(),Blend::Opaque,attrs,sizeof(Vertex));
         waste=pipeline(SCENE_SHADER(waste_vert),SCENE_SHADER(vespers_frag),scenePass(),Blend::Opaque,gridAttrs,sizeof(vec3));
@@ -1271,7 +1281,7 @@ void Renderer::State::castShadows(VkCommandBuffer cmd){
 }
 uint32_t Renderer::State::renderScene(VkCommandBuffer cmd,std::span<const Camera> cameras,VkDescriptorSet set){
     uint32_t draws=0;
-    beginPass(cmd,sceneSize,color,&depth,mapIndex,sceneOrigin);
+    beginPass(cmd,sceneSize,color,&depth,scenePass().foveated ? mapIndex : 0,sceneOrigin);
     // Multiview clears bound state at both boundaries of its subpass.
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&set,0,nullptr);
     VkDeviceSize offset=0;
@@ -1660,9 +1670,10 @@ void Renderer::State::releaseWorld() {
     vkDestroyPipeline(device,stratus,nullptr);
     vkDestroyPipeline(device,ribbons,nullptr);
     vkDestroyPipeline(device,waste,nullptr);
+    vkDestroyPipeline(device,glow,nullptr);
     vkDestroyPipeline(device,atmosphere,nullptr);
     vkDestroyPipeline(device,pigmentPass,nullptr);
-    solid=stratus=ribbons=waste=atmosphere=pigmentPass=VK_NULL_HANDLE;
+    solid=stratus=ribbons=waste=glow=atmosphere=pigmentPass=VK_NULL_HANDLE;
     powderLayer.destroy(device);
     for(auto* b : {&solidVertices,&solidIndices,&sparks}) b->destroy(device);
     for(auto* img : {&elevation,&detailMap,&relief,&rockMap,&panelMap,&clouds,&pigments}) img->destroy(device);
@@ -1673,7 +1684,7 @@ Renderer::State::~State(){
         releaseTargets();
         if(stereo) stereo->close();
         releaseWorld();
-        for(auto pipeline : {shadowPipeline,ground,glow,flora,finishPass})
+        for(auto pipeline : {shadowPipeline,ground,flora,finishPass})
             vkDestroyPipeline(device,pipeline,nullptr);
 #ifdef WORLDS_MOBILE
         vkDestroyPipeline(device,motionPass,nullptr);
@@ -1724,7 +1735,15 @@ void Renderer::setWorld(const World& world) {
     s.world=&world;
     s.upload();
     s.buildPipelines();
-    if(!s.dirty) s.updateSets();
+    if(!s.dirty) {
+        // Crossing into or out of Vespers can change the scene attachment
+        // list. Reuse the images, including all OpenXR swapchain targets.
+        if(s.color.pass!=s.renderPass(s.scenePass())) {
+            s.color.releaseFramebuffers(s.device);
+            s.framebuffer(s.color,s.capacity,s.scenePass(),&s.depth);
+        }
+        s.updateSets();
+    }
     for(auto& frame:s.frames) frame.timingReady=false;
     s.shadowsDirty=true;
     s.historyValid=false;
