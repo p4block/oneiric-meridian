@@ -496,7 +496,12 @@ class Relay : public Geometry {
             float y0=rng.range(.42f,9.f),y1=rng.range(63.f,98.f),width=rng.range(.021f,.18f);
             vec3 q=c+dir*r;
             auto f=paint(j%5==0?Signal:Filament,rng.range(.57f,1.13f),rng.range(.16f,1.f));
+#ifdef WORLDS_MOBILE
+            if(f.kind==Filament) ribbon(q+up*y0,y1-y0,width,width,f);
+            else beam(q+up*y0,q+up*y1,width,width,f);
+#else
             beam(q+up*y0,q+up*y1,width,width,f);
+#endif
             spark(q+up*y0,.24f,.47f);
         }
         for(int j=0;j<6;++j) {
@@ -522,8 +527,24 @@ class Relay : public Geometry {
         mesh.finishBatch();
     }
 
+#ifdef WORLDS_MOBILE
+    std::vector<uint32_t> lights;
+    // Signed lateral distances let the vertex shader face the strip
+    // toward each eye and cover the pixels either side of its centre.
+    void ribbon(vec3 foot,float length,float bottom,float top,Finish f) {
+        auto tip=foot+up*length;
+        auto idx=point(foot-east*(bottom*.5f),east,{-bottom*.5f,0},f);
+        point(foot+east*(bottom*.5f),east,{bottom*.5f,0},f);
+        point(tip+east*(top*.5f),east,{top*.5f,1},f);
+        point(tip-east*(top*.5f),east,{-top*.5f,1},f);
+        lights.insert(lights.end(),{idx,idx+1,idx+2,idx,idx+2,idx+3});
+    }
+#endif
     void streak(vec3 foot,float length,float width,float hue,float power=1.f) {
         Finish f=paint(Filament,power,hue);
+#ifdef WORLDS_MOBILE
+        ribbon(foot,length,width,width*.26f,f);
+#else
         // Two crossing, tapering strips keep a visible edge at every azimuth.
         for(auto dir:{east,north}) {
             auto idx=point(foot-dir*width*.5f,dir,{0,0},f);
@@ -532,6 +553,7 @@ class Relay : public Geometry {
             point(foot-dir*width*.13f+up*length,dir,{0,1},f);
             mesh.indices.insert(mesh.indices.end(),{idx,idx+1,idx+2,idx,idx+2,idx+3});
         }
+#endif
     }
 
     void pennant(vec3 top,float length,float angle,float tint) {
@@ -905,6 +927,12 @@ public:
         approach();
         district();
         switchgear();
+#ifdef WORLDS_MOBILE
+        // Blend partial coverage over the completed architecture.
+        mesh.indices.insert(mesh.indices.end(),lights.begin(),lights.end());
+        mesh.finishBatch();
+        mesh.batches.back().coverage=true;
+#endif
         world.views={
             {"The causeway",{0,0,0},0,25.2f,false},
             look("The spindle",at(14,0,16.9f),at(23,6,21.8f),false),

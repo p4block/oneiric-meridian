@@ -251,8 +251,9 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
         art.label("ONEIRIC MERIDIAN   /   PAUSED",54,67,accent,24);
         art.text(spec.name,52,153,64,ivory,0,"serif",false,w-104);
         art.rect(54,200,w-108,2,muted,.38f);
+        bool profiles=d.canSynthesize || d.canFoveate;
         auto row=[&](int i,std::string_view key,std::string_view result){
-            float y=263+i*52;
+            float y=profiles ? 253+i*44 : 263+i*52;
             art.text(key,54,y,31,accent,0,"sans-serif",true);
             art.text(result,451,y,32,ivory);
         };
@@ -273,6 +274,12 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
             row(5,"Grips","Lower or raise flight speed");
             row(6,"Click right stick",d.stats ? "Recenter  /  hide stats while paused" : "Recenter  /  show stats while paused");
             row(7,"Click left stick","Resume");
+            if(d.canSynthesize)
+                row(8,"A while paused",d.halfRate ? "Frame synthesis on  /  switch to full rate" :
+                                                   "Full rate  /  try frame synthesis");
+            if(d.canFoveate)
+                row(d.canSynthesize ? 9 : 8,"B while paused",d.foveated ? "Foveation on  /  use uniform shading" :
+                                                                        "Uniform shading  /  try foveation");
         }
         art.rect(54,680,w-108,2,muted,.38f);
         art.text(simple ? "Hold both select buttons here to quit" : "Hold both triggers here to quit",54,753,31,ivory);
@@ -287,7 +294,7 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
         if(dirty || now>=refreshAt) {
             std::string text=toast ? notice : std::format("{:.0f} fps     GPU {:.2f} ms     {:.0f}%     {:.1f} m/s",
                 d.fps,d.gpu.totalMs(),d.actualScale*100,d.speed);
-            bool modes=d.foveated || d.multiview || d.gsr;
+            bool modes=d.foveated || d.multiview || d.gsr || d.canSynthesize;
             int w=toast ? 848 : 952,h=toast ? 92 : modes ? 166 : 126;
             Painter art(overlay,w,h,1);
             overlay.x=(width-w)/2;
@@ -304,7 +311,9 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
                     auto mode=std::format("{}    /    {}    /    {}",
                         d.foveated ? "Fixed foveation" : "Uniform",
                         d.multiview ? "Multiview" : "Separate eyes",
-                        d.gsr && d.renderSize.x<d.width ? "GSR" : d.renderSize.x==d.width ? "1:1" : "Scaled");
+                        d.temporalUpscale ? "TAAU" : d.gsr && d.renderSize.x<d.width ? "GSR" :
+                        d.renderSize.x==d.width ? "1:1" : "Scaled");
+                    if(d.canSynthesize) mode+=std::format("    /    {} {} Hz",d.halfRate ? "AppSW" : "Native",d.displayHz);
                     art.text(mode,w*.5f,140,28,ivory,.5f,"sans-serif",false,w-60);
                 }
             }

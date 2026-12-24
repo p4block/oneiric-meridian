@@ -17,17 +17,19 @@ vec2 sgsrTap(float x,float y,float contrast,float scale) {
 // RGBA mode uses green for luminance. History alpha holds log depth.
 // Pixel coordinates refer to the active rectangle inside a larger image.
 vec3 sgsr(vec2 pixel) {
-    vec3 rgb=at(pixel);
-    // Keep full GSR detail in the central 25 degrees. With foveation,
-    // taper its contribution to zero by 34 degrees, where most source
-    // fragments already span several pixels. The UI is composited later.
+    vec3 rgb;
+    // Blend in a reconstruction of the coarser fragments before the
+    // driver's rectangular boundary. The transition follows visual angle.
     float strength=1.;
     if(cam.options.y>0.) {
         vec2 p=uv*2.-1.-vec2(cam.jitter.w,cam.forwardShift.w);
         vec2 slope=p*vec2(cam.rightTanX.w,cam.upTanY.w);
-        strength=1.-smoothstep(.47*.47,.68*.68,dot(slope,slope));
-        if(strength<=0.) return rgb;
-    }
+        float outer=smoothstep(.30*.30,.49*.49,dot(slope,slope));
+        strength=1.-outer;
+        vec2 h=vec2(.5)*outer;
+        rgb=outer<=0. ? at(pixel) : .25*(at(pixel+h)+at(pixel-h)+at(pixel+vec2(h.x,-h.y))+at(pixel+vec2(-h.x,h.y)));
+        if(strength<=0. || cam.resolution.x>=cam.resolution.z) return rgb;
+    } else rgb=at(pixel);
     vec2 grid=pixel+vec2(-.5,.5);
     vec2 origin=floor(grid);
     // Keep all four gathers in bounds even immediately after a scale drop.
@@ -39,6 +41,8 @@ vec3 sgsr(vec2 pixel) {
     vec4 l=textureGather(resolved,st,1);
     float edge=abs(l.z-l.y)+abs(rgb.g-l.y)+abs(rgb.g-l.z);
     if(edge<=4./255.) return rgb;
+    // A hard on/off sharpening threshold flickers on low-contrast lines.
+    strength*=.65*smoothstep(4./255.,44./255.,edge);
 
     vec4 r=textureGather(resolved,st+stepUV*vec2(2,0),1);
     vec4 v=vec4(textureGather(resolved,st+stepUV*vec2(1,-1),1).wz,
@@ -64,5 +68,5 @@ vec3 sgsr(vec2 pixel) {
     float lo=min(min(l.y,l.z),min(r.x,r.w));
     float hi=max(max(l.y,l.z),max(r.x,r.w));
     float sharpened=clamp(2.*sum.y/max(sum.x,.0001),lo,hi);
-    return rgb+strength*clamp(sharpened-(rgb.g-mean),-23./255.,23./255.);
+    return rgb+strength*clamp(sharpened-(rgb.g-mean),-16./255.,16./255.);
 }

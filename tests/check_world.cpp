@@ -49,6 +49,13 @@ void checkGeometry(const World& world){
             uint32_t index=world.mesh.indices.at(i);
             const auto v=world.mesh.vertices.at(index);
             require(batch.stratus==(v.material==Stratus),"Mixed cloud and opaque geometry");
+#ifdef WORLDS_MOBILE
+            require(batch.coverage==(v.material==Filament),"Mixed filament and opaque geometry");
+            if(batch.coverage) {
+                require(&batch==&world.mesh.batches.back(),"Filaments must draw after the architecture");
+                require(v.uv.x!=0 && (v.uv.y==0 || v.uv.y==1),"Invalid filament dimensions");
+            }
+#endif
             if(batch.mobileRange>0)
                 require(v.material==Brake || v.material==Shale || v.material==Rush || v.material==Chaff,
                         "A detail cutoff would remove a landmark");

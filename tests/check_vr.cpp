@@ -146,6 +146,11 @@ void tracking() {
     vec3 head=(eyes[0].eye+eyes[1].eye)*.5f;
     require(close(head,{7.5f,eyeHeight-.4f,7.75f}),"Room-scale translation, crouch or yaw");
     require(p.eye.y==eyeHeight,"Crouch must not move the player's feet");
+    require(close(rig.locomotion(p.eye,p,0),{}),"Room-scale motion counted twice");
+    require(close(rig.locomotion(p.eye-vec3(1,.2f,0),p,0),{0,.2f,-1}),"Forward locomotion in LOCAL space");
+    require(close(rig.locomotion(p.eye+vec3(0,0,1),p,0),{1,0,0}),"Lateral locomotion in LOCAL space");
+    require(close(rig.locomotion(p.eye-vec3(1,0,0),p,2*p.eye.y),{0,0,-.5f}),"Arc length at altitude");
+    require(close(rig.locomotion(p.eye-vec3(500,0,0),p,100),{}),"Cylinder wrap must invalidate motion");
     rig.track(p,step,tau/12.f);
     eyes=rig.cameras(p,step);
     require(close((eyes[0].eye+eyes[1].eye)*.5f,head),"Snap turn moved head");

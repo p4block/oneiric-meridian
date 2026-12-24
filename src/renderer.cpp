@@ -40,7 +40,7 @@ constexpr VkFormat sceneFormat=VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat historyFormat=VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat depthFormat=VK_FORMAT_D32_SFLOAT;
 constexpr uint32_t framesInFlight=2;
-constexpr uint32_t samplerCount=mobileGraphics ? 14 : 13;
+constexpr uint32_t samplerCount=mobileGraphics ? 15 : 13;
 constexpr uint32_t shadowSize=mobileGraphics ? 1536 : 4096;
 
 void check(VkResult result,const char* operation) {
@@ -225,15 +225,16 @@ struct Renderer::State {
     VkDescriptorSetLayout descriptorLayout{};
     VkDescriptorPool descriptors{};
     VkPipelineLayout pipelineLayout{};
-    struct Pass { VkFormat color; bool depth{},foveated{}; VkRenderPass handle{}; };
+    struct Pass { VkFormat color; bool depth{},foveated{},history{}; VkRenderPass handle{}; };
     Pass scenePass() const { return {sceneFormat,true,config.foveated}; }
     Pass airPass() const { return {historyFormat,false,config.foveated}; }
     ShadingRate rate;
     VkExtent2D mapSize{};
     std::vector<Image> maps;
     size_t mapIndex{};
+    bool useFoveation{};
     std::vector<Pass> passes;
-    VkPipeline shadowPipeline{},solid{},stratus{},ground{},waste{},flora{},glow{},atmosphere{},finishPass{};
+    VkPipeline shadowPipeline{},solid{},stratus{},ribbons{},ground{},waste{},flora{},glow{},atmosphere{},finishPass{};
     VkPipeline pigmentPass{};
     Image powderLayer{};
     VkExtent2D powderSize{};
@@ -251,6 +252,19 @@ struct Renderer::State {
     uint32_t uniformSize() const { return sizeof(FrameUniforms)*(config.multiview ? 2 : 1); }
     uint64_t timestampMask{};
     std::vector<Image> outputs;
+#ifdef WORLDS_MOBILE
+    struct MotionTargets {
+        std::vector<Image> depth,targets;
+    };
+    std::array<MotionTargets,2> motion;
+    VkPipeline motionPass{};
+    VkPipeline reconstruct{};
+    Image radiance;
+    std::vector<std::array<Image,framesInFlight>> pairs;
+#endif
+    bool upscale() const {
+        return config.temporalUpscale && config.temporal && stereo && stereo->motion.active && !useFoveation;
+    }
     std::vector<VkSemaphore> presented;
     Image shadowMap{},color{},depth{};
     Image elevation{},detailMap{},relief{},rockMap{},panelMap{},clouds{},pigments{};
@@ -281,7 +295,13 @@ struct Renderer::State {
     void resetResolution() {
         // Avoid several slow frames on the first view and at world changes.
         // Keep the full output allocation and the user's adaptive ceiling.
-        resolution.reset(config.scale,config.targetHz,mobileGraphics && stereo ? .625f : 0.f);
+        float initial=0.f;
+        if(mobileGraphics && stereo) {
+            initial=.625f;
+            if(stereo->motion.active)
+                initial=vespers() ? .5625f : flooded() ? .78125f : .71875f;
+        }
+        resolution.reset(config.scale,config.targetHz,initial);
     }
     VkExtent2D scaledExtent(float scale) const {
         auto side=[&](uint32_t n) {
@@ -307,9 +327,10 @@ struct Renderer::State {
     void updateOverlay(VkCommandBuffer cmd,Eye& frame,const Overlay* overlay);
     void buildPipelines();
     VkRenderPass renderPass(Pass pass);
-    void framebuffer(Image& target,VkExtent2D size,Pass pass,Image* z=nullptr);
+    void framebuffer(Image& target,VkExtent2D size,Pass pass,Image* extra=nullptr);
+    enum class Blend { Opaque, Add, Coverage };
     VkPipeline pipeline(std::span<const uint32_t> vs,std::span<const uint32_t> fs,
-                        Pass pass,bool add=false,
+                        Pass pass,Blend mode=Blend::Opaque,
                         std::span<const VkVertexInputAttributeDescription> attributes={},uint32_t stride=0);
     uint32_t memoryType(uint32_t available,VkMemoryPropertyFlags wanted);
     Buffer buffer(size_t size,VkBufferUsageFlags usage,bool host=false);
@@ -407,6 +428,7 @@ void Renderer::State::connect(){
         config.multiview=config.multiview && mv.multiview;
         const bool requested=config.foveated;
         config.foveated=requested && rate.enable(instance,gpu,deviceInfo);
+        useFoveation=config.foveated;
         if(config.multiview) {
             mv.multiviewGeometryShader=mv.multiviewTessellationShader=VK_FALSE;
             mv.pNext=const_cast<void*>(deviceInfo.pNext);
@@ -747,7 +769,10 @@ void Renderer::State::updateSets() {
         add(11,shadowMap,comparator);
         add(12,detailMap,meadow() ? linear : repeat);
         add(13,festival() || vespers() ? pigments : clouds,vespers() ? anisotropic : linear);
-        if constexpr(mobileGraphics) add(14,pigmentPass ? powderLayer : detailMap,nearest);
+#ifdef WORLDS_MOBILE
+        add(14,pigmentPass ? powderLayer : detailMap,nearest);
+        add(15,config.temporalUpscale ? radiance : detailMap,linear);
+#endif
         std::array<VkWriteDescriptorSet,samplerCount+1> writes{};
         for(uint32_t b=0;b<writes.size();++b) {
             auto& w=writes[b];
@@ -768,7 +793,8 @@ VkRenderPass Renderer::State::renderPass(Pass pass) {
     const auto format=pass.color;
     const bool useDepth=pass.depth;
     for(const auto& cached:passes)
-        if(cached.color==format && cached.depth==useDepth && cached.foveated==pass.foveated) return cached.handle;
+        if(cached.color==format && cached.depth==useDepth && cached.foveated==pass.foveated &&
+           cached.history==pass.history) return cached.handle;
     VkAttachmentDescription attachments[3]{};
     uint32_t count=0;
     auto attachment=[&](VkFormat type,VkImageLayout layout) {
@@ -784,11 +810,12 @@ VkRenderPass Renderer::State::renderPass(Pass pass) {
     };
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-    VkAttachmentReference rgb{},z{};
+    VkAttachmentReference rgb[2]{},z{};
     if(format!=VK_FORMAT_UNDEFINED) {
-        rgb=attachment(format,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        subpass.colorAttachmentCount=1;
-        subpass.pColorAttachments=&rgb;
+        rgb[0]=attachment(format,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        if(pass.history) rgb[1]=attachment(historyFormat,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        subpass.colorAttachmentCount=pass.history ? 2 : 1;
+        subpass.pColorAttachments=rgb;
     }
     if(useDepth) {
         z=attachment(depthFormat,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
@@ -824,12 +851,12 @@ VkRenderPass Renderer::State::renderPass(Pass pass) {
     return pass.handle;
 }
 
-void Renderer::State::framebuffer(Image& target,VkExtent2D size,Pass pass,Image* z) {
+void Renderer::State::framebuffer(Image& target,VkExtent2D size,Pass pass,Image* extra) {
     target.pass=renderPass(pass);
-    VkImageView views[]={target.view,z ? z->view : VK_NULL_HANDLE,VK_NULL_HANDLE};
+    VkImageView views[]={target.view,extra ? extra->view : VK_NULL_HANDLE,VK_NULL_HANDLE};
     VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     info.renderPass=target.pass;
-    info.attachmentCount=(z ? 2 : 1)+pass.foveated;
+    info.attachmentCount=(extra ? 2 : 1)+pass.foveated;
     info.pAttachments=views;
     info.width=size.width;
     info.height=size.height;
@@ -842,7 +869,7 @@ void Renderer::State::framebuffer(Image& target,VkExtent2D size,Pass pass,Image*
 }
 
 VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<const uint32_t> fs,
-                                      Pass pass,bool add,
+                                      Pass pass,Blend mode,
                                       std::span<const VkVertexInputAttributeDescription> attributes,uint32_t stride){
     auto shader=[&](auto code) {
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -856,7 +883,7 @@ VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<cons
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_VERTEX_BIT,shader(vs),"main"},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_FRAGMENT_BIT,fs.empty() ? VK_NULL_HANDLE : shader(fs),"main"}
     };
-    VkVertexInputBindingDescription binding{0,stride,add ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputBindingDescription binding{0,stride,mode==Blend::Add ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     if(stride) {
         input.vertexBindingDescriptionCount=1;
@@ -874,16 +901,21 @@ VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<cons
     ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable=pass.depth;
-    ds.depthWriteEnable=pass.depth && !add;
+    ds.depthWriteEnable=pass.depth && mode!=Blend::Add;
     ds.depthCompareOp=VK_COMPARE_OP_GREATER_OR_EQUAL;
     VkPipelineColorBlendAttachmentState blend{};
     blend.colorWriteMask=0xf;
-    blend.blendEnable=add;
+    blend.blendEnable=mode!=Blend::Opaque;
     blend.srcColorBlendFactor=blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE;
     blend.srcAlphaBlendFactor=blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE;
+    if(mode==Blend::Coverage) {
+        blend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
+        blend.dstColorBlendFactor=blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    }
     VkPipelineColorBlendStateCreateInfo blendInfo{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blendInfo.attachmentCount=fs.empty() ? 0 : 1;
-    blendInfo.pAttachments=&blend;
+    VkPipelineColorBlendAttachmentState blends[]={blend,blend};
+    blendInfo.attachmentCount=fs.empty() ? 0 : pass.history ? 2 : 1;
+    blendInfo.pAttachments=blends;
     VkDynamicState states[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount=2;
@@ -929,33 +961,35 @@ void Renderer::State::buildPipelines(){
     // A non-multiview device must never load a module with the MultiView capability.
 #define SCENE_SHADER(name) (config.multiview ? std::span<const uint32_t>(spv::mv_##name) : std::span<const uint32_t>(spv::name))
     if(!shadowPipeline) {
-        shadowPipeline=pipeline(spv::shadow_vert,{},{VK_FORMAT_UNDEFINED,true},false,gridAttrs,sizeof(Vertex));
-        ground=pipeline(SCENE_SHADER(ground_vert),SCENE_SHADER(ground_frag),scenePass(),false,gridAttrs,sizeof(vec3));
-        glow=pipeline(SCENE_SHADER(glow_vert),spv::glow_frag,scenePass(),true,lightAttrs,sizeof(Spark));
-        flora=pipeline(SCENE_SHADER(flora_vert),spv::flora_frag,scenePass(),false);
+        shadowPipeline=pipeline(spv::shadow_vert,{},{VK_FORMAT_UNDEFINED,true},Blend::Opaque,gridAttrs,sizeof(Vertex));
+        ground=pipeline(SCENE_SHADER(ground_vert),SCENE_SHADER(ground_frag),scenePass(),Blend::Opaque,gridAttrs,sizeof(vec3));
+        glow=pipeline(SCENE_SHADER(glow_vert),spv::glow_frag,scenePass(),Blend::Add,lightAttrs,sizeof(Spark));
+        flora=pipeline(SCENE_SHADER(flora_vert),spv::flora_frag,scenePass());
     }
     if(vespers()) {
-        solid=pipeline(SCENE_SHADER(vespers_vert),SCENE_SHADER(vespers_frag),scenePass(),false,attrs,sizeof(Vertex));
-        waste=pipeline(SCENE_SHADER(waste_vert),SCENE_SHADER(vespers_frag),scenePass(),false,gridAttrs,sizeof(vec3));
+        solid=pipeline(SCENE_SHADER(vespers_vert),SCENE_SHADER(vespers_frag),scenePass(),Blend::Opaque,attrs,sizeof(Vertex));
+        waste=pipeline(SCENE_SHADER(waste_vert),SCENE_SHADER(vespers_frag),scenePass(),Blend::Opaque,gridAttrs,sizeof(vec3));
         atmosphere=pipeline(spv::screen_vert,spv::tempest_frag,airPass());
     } else if(meridian()) {
-        solid=pipeline(SCENE_SHADER(meridian_vert),SCENE_SHADER(meridian_frag),scenePass(),false,attrs,sizeof(Vertex));
+        solid=pipeline(SCENE_SHADER(meridian_vert),SCENE_SHADER(meridian_frag),scenePass(),Blend::Opaque,attrs,sizeof(Vertex));
         // Only the cloudbanks need fragment discard. Let the opaque city
         // use early depth rejection even when flying through the clouds.
         VkVertexInputAttributeDescription skyAttrs[]={attrs[0],attrs[1],attrs[3]};
-        stratus=pipeline(SCENE_SHADER(stratus_vert),SCENE_SHADER(stratus_frag),scenePass(),false,skyAttrs,sizeof(Vertex));
+        stratus=pipeline(SCENE_SHADER(stratus_vert),SCENE_SHADER(stratus_frag),scenePass(),Blend::Opaque,skyAttrs,sizeof(Vertex));
         atmosphere=pipeline(spv::screen_vert,spv::azure_frag,airPass());
     } else if(festival()) {
-        solid=pipeline(SCENE_SHADER(festival_vert),SCENE_SHADER(festival_frag),scenePass(),false,attrs,sizeof(Vertex));
+        solid=pipeline(SCENE_SHADER(festival_vert),SCENE_SHADER(festival_frag),scenePass(),Blend::Opaque,attrs,sizeof(Vertex));
 #ifdef WORLDS_MOBILE
         pigmentPass=pipeline(spv::screen_vert,spv::pigment_frag,{historyFormat});
 #endif
         atmosphere=pipeline(spv::screen_vert,spv::powder_frag,airPass());
     } else if(flooded()) {
-        solid=pipeline(SCENE_SHADER(afterimage_vert),SCENE_SHADER(afterimage_frag),scenePass(),false,attrs,sizeof(Vertex));
+        solid=pipeline(SCENE_SHADER(afterimage_vert),SCENE_SHADER(afterimage_frag),scenePass(),Blend::Opaque,attrs,sizeof(Vertex));
+        if(mobileGraphics)
+            ribbons=pipeline(SCENE_SHADER(afterimage_vert),SCENE_SHADER(afterimage_frag),scenePass(),Blend::Coverage,attrs,sizeof(Vertex));
         atmosphere=pipeline(spv::screen_vert,spv::floodplain_frag,airPass());
     } else {
-        solid=pipeline(SCENE_SHADER(solid_vert),SCENE_SHADER(solid_frag),scenePass(),false,attrs,sizeof(Vertex));
+        solid=pipeline(SCENE_SHADER(solid_vert),SCENE_SHADER(solid_frag),scenePass(),Blend::Opaque,attrs,sizeof(Vertex));
         atmosphere=pipeline(spv::screen_vert,spv::atmosphere_frag,airPass());
     }
 #undef SCENE_SHADER
@@ -982,7 +1016,7 @@ void Renderer::State::uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cam
         vec2 tile=vec2(rate.tile.width,rate.tile.height)/vec2(size.width,size.height);
         auto dst=static_cast<uint8_t*>(src.mapped)+i*stride;
         for(uint32_t y=0;y<mapSize.height;++y) for(uint32_t x=0;x<mapSize.width;++x) {
-            uint8_t mask=pattern.rate((vec2(x,y)+.5f)*tile-offset,tile*.5f,oneBin);
+            uint8_t mask=i+1==maps.size() ? 0 : pattern.rate((vec2(x,y)+.5f)*tile-offset,tile*.5f,oneBin);
             if(density) {
                 // Adreno 650 groups density texels into large tiles. The
                 // intermediate ring would keep most tiles at full rate.
@@ -1011,6 +1045,16 @@ void Renderer::State::uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cam
 }
 
 void Renderer::State::releaseTargets() {
+#ifdef WORLDS_MOBILE
+    for(auto& output:pairs) for(auto& target:output) target.destroy(device);
+    pairs.clear();
+    radiance.destroy(device);
+    for(auto& eye:motion) {
+        for(auto& target:eye.targets) target.destroy(device);
+        for(auto& z:eye.depth) z.destroy(device);
+        eye={};
+    }
+#endif
     for(auto s : presented) vkDestroySemaphore(device,s,nullptr);
     presented.clear();
     for(auto& out:outputs) out.destroy(device);
@@ -1104,6 +1148,31 @@ void Renderer::State::updateTargets(){
             out.layout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             view(out,outputFormat,VK_IMAGE_VIEW_TYPE_2D);
         }
+#ifdef WORLDS_MOBILE
+        if(stereo->motion.available()) {
+            static_assert(StereoDisplay::Motion::depthFormat==depthFormat);
+            Pass pass{StereoDisplay::Motion::vectorFormat,true};
+            if(!motionPass) motionPass=pipeline(spv::screen_vert,spv::motion_frag,pass);
+            for(size_t e=0;e<motion.size();++e) {
+                auto& viewImages=stereo->motion.eyes[e];
+                auto& buffers=motion[e];
+                for(auto handle:viewImages.depth) {
+                    auto& z=buffers.depth.emplace_back();
+                    z.handle=handle;
+                    z.aspect=VK_IMAGE_ASPECT_DEPTH_BIT;
+                    z.layout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                    view(z,depthFormat,VK_IMAGE_VIEW_TYPE_2D);
+                }
+                for(auto handle:viewImages.vectors) for(auto& z:buffers.depth) {
+                    auto& target=buffers.targets.emplace_back();
+                    target.handle=handle;
+                    target.layout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    view(target,pass.color,VK_IMAGE_VIEW_TYPE_2D);
+                    framebuffer(target,stereo->motion.extent,pass,&z);
+                }
+            }
+        }
+#endif
     } else {
         outputs.push_back(image({extent.width,extent.height,1},sceneFormat,
                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT));
@@ -1112,8 +1181,8 @@ void Renderer::State::updateTargets(){
         vkDestroyPipeline(device,finishPass,nullptr);
         finishPass=pipeline(spv::screen_vert,spv::finish_frag,{outputFormat});
     }
-    allocatedScale=stereo ? config.scale : std::max(1.f,config.scale);
-    capacity=scaledExtent(allocatedScale);
+    allocatedScale=stereo && !config.temporalUpscale ? config.scale : std::max(1.f,config.scale);
+    capacity=config.temporalUpscale ? extent : scaledExtent(allocatedScale);
     VkExtent3D size={capacity.width,capacity.height,1};
     auto usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
     color=image(size,sceneFormat,usage,1,config.multiview);
@@ -1122,8 +1191,9 @@ void Renderer::State::updateTargets(){
         mapSize={(capacity.width+rate.tile.width-1)/rate.tile.width,
                  (capacity.height+rate.tile.height-1)/rate.tile.height};
         // The adaptive controller steps in 1/32 increments. Preallocate
-        // every map so changing scale never stalls a running frame.
-        maps.resize(1+size_t(std::ceil((allocatedScale-.5f)*32.f)));
+        // every map so changing scale never stalls a running frame. One
+        // extra full-density map lets a profile switch keep the same passes.
+        maps.resize(2+size_t(std::ceil((allocatedScale-.5f)*32.f)));
         for(auto& map:maps)
             map=image({mapSize.width,mapSize.height,1},rate.format,rate.usage|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     }
@@ -1134,6 +1204,27 @@ void Renderer::State::updateTargets(){
         framebuffer(history,capacity,airPass());
     }
     for(auto& output:outputs) framebuffer(output,extent,{outputFormat});
+#ifdef WORLDS_MOBILE
+    if(config.temporalUpscale) {
+        // The intermediate scene is consumed before drawing the next
+        // eye. The high-resolution history stays separate for each eye.
+        radiance=image(size,historyFormat,usage);
+        framebuffer(radiance,capacity,airPass());
+        Pass pass{outputFormat,false,false,true};
+        if(!reconstruct) reconstruct=pipeline(spv::screen_vert,spv::reconstruct_frag,pass);
+        pairs.resize(outputs.size());
+        for(size_t k=0;k<outputs.size();++k) {
+            size_t eye=k<stereo->images[0].size() ? 0 : 1;
+            for(uint32_t f=0;f<framesInFlight;++f) {
+                auto& target=pairs[k][f];
+                target.handle=outputs[k].handle;
+                target.layout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                view(target,outputFormat,VK_IMAGE_VIEW_TYPE_2D);
+                framebuffer(target,extent,pass,&frames[f].eyes[eye].history);
+            }
+        }
+    }
+#endif
     updateSets();
     dirty=false;
     historyValid=false;
@@ -1239,7 +1330,7 @@ uint32_t Renderer::State::renderScene(VkCommandBuffer cmd,std::span<const Camera
         bool direct=visible(batch.center);
         bool reflection=flooded() && visible(batch.center*vec3(1,-1,1));
         if(!direct && !reflection) continue;
-        auto next=batch.stratus ? stratus : solid;
+        auto next=batch.stratus ? stratus : batch.coverage ? ribbons : solid;
         uint32_t copies=direct+reflection,start=direct ? 0 : 1;
         if(next!=bound || first+count!=batch.firstIndex || instances!=copies || firstInstance!=start)
             flush();
@@ -1308,19 +1399,26 @@ FrameUniforms Renderer::State::uniforms(const Camera& camera,float time,const Ov
     float aspect=float(extent.width)/extent.height;
     auto tan=camera.tangents(aspect);
     bool linearOutput=stereo || outputFormat==VK_FORMAT_B8G8R8A8_SRGB || outputFormat==VK_FORMAT_R8G8B8A8_SRGB;
-    float historyWeight=config.temporal && historyValid ? .81f : 0.f;
-    float sharpness=mobileGraphics ? float(config.gsr) : (config.temporal ? .19f : 0.f);
+    float historyWeight=config.temporal && historyValid ? (mobileGraphics ? .935f : .81f) : 0.f;
+    float sharpness=mobileGraphics ? (upscale() ? 2.f : float(config.gsr)) : (config.temporal ? .19f : 0.f);
     vec2 area=vec2(sceneSize.width,sceneSize.height)/vec2(capacity.width,capacity.height);
     vec2 jitter(0.f);
-    if(config.temporal) {
+    if(upscale()) {
+        // A 16-point lattice visits all 16 strata on each axis. Bit
+        // reversal distributes adjacent frames across the source pixel.
+        int x=int(halton(int(frameNumber%16),2)*16.f);
+        vec2 sample=(vec2(x,(5*x+9)%16)+.5f)/16.f;
+        jitter=(sample*2.f-1.f)/vec2(sceneSize.width,sceneSize.height);
+    } else if(config.temporal) {
         int f=int(frameNumber%16)+1;
         jitter=vec2(halton(f,2)-.5f,halton(f,3)-.5f)*2.f/vec2(sceneSize.width,sceneSize.height);
+        if(mobileGraphics) jitter*=.83f;
     }
     FrameUniforms data{
         camera.projection(aspect),previous,vec4(camera.eye,time),
         vec4(camera.right,tan.x),vec4(camera.up,tan.y),vec4(camera.forward,camera.shift),
         vec4(sceneSize.width,sceneSize.height,extent.width,extent.height),
-        vec4(historyWeight,mobileGraphics ? float(config.foveated) : config.grain,sharpness,linearOutput?1.f:0.f),
+        vec4(historyWeight,mobileGraphics ? float(useFoveation) : config.grain,sharpness,linearOutput?1.f:0.f),
         vec4(jitter,float(frameNumber%64),camera.shiftX),
         vec4(area,previousArea),
         vec4(sceneOrigin.x,sceneOrigin.y,previousOrigin)
@@ -1413,8 +1511,8 @@ bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std:
     sceneSize=scaledExtent(resolution.scale());
     if(config.foveated) {
         if(maps.front().layout==VK_IMAGE_LAYOUT_UNDEFINED) uploadMaps(frame.cmd,cameras);
-        sceneOrigin=viewportOrigin(sceneSize);
-        mapIndex=resolution.scale()==allocatedScale ? maps.size()-1 :
+        sceneOrigin=useFoveation ? viewportOrigin(sceneSize) : VkOffset2D{};
+        mapIndex=!useFoveation ? maps.size()-1 : resolution.scale()==allocatedScale ? maps.size()-2 :
                  size_t(std::round((resolution.scale()-.5f)*32.f));
     }
     auto& index=indices[0];
@@ -1461,9 +1559,9 @@ bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std:
         stamp(3*e+1);
 
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&eye.set,0,nullptr);
-        auto fullscreen=[&](VkPipeline pipeline,Image& target,VkExtent2D size) {
+        auto fullscreen=[&](VkPipeline pipeline,Image& target,VkExtent2D size,Image* z=nullptr) {
             if(pipeline==atmosphere) beginPass(cmd,size,target,nullptr,mapIndex,sceneOrigin);
-            else beginPass(cmd,size,target);
+            else beginPass(cmd,size,target,z);
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
             vkCmdDraw(cmd,3,1,0,0);
             vkCmdEndRenderPass(cmd);
@@ -1473,10 +1571,32 @@ bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std:
             transition(cmd,powderLayer,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
         transition(cmd,frames[i^1].eyes[e].history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        fullscreen(atmosphere,eye.history,sceneSize);
-        transition(cmd,eye.history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        stamp(3*e+2);
-        fullscreen(finishPass,outputs[indices[e]],extent);
+#ifdef WORLDS_MOBILE
+        if(upscale()) {
+            fullscreen(atmosphere,radiance,sceneSize);
+            transition(cmd,radiance,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            transition(cmd,eye.history,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            stamp(3*e+2);
+            fullscreen(reconstruct,pairs[indices[e]][i],extent);
+            transition(cmd,eye.history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } else
+#endif
+        {
+            fullscreen(atmosphere,eye.history,sceneSize);
+            transition(cmd,eye.history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            stamp(3*e+2);
+            fullscreen(finishPass,outputs[indices[e]],extent);
+        }
+#ifdef WORLDS_MOBILE
+        if(stereo && stereo->motion.active) {
+            auto& chain=stereo->motion.eyes[e];
+            auto& buffers=motion[e];
+            size_t pair=chain.vectorIndex*buffers.depth.size()+chain.depthIndex;
+            auto& z=buffers.depth.at(chain.depthIndex);
+            barrier(cmd,z,z.layout,z.layout,0,1);
+            fullscreen(motionPass,buffers.targets.at(pair),stereo->motion.extent,&z);
+        }
+#endif
         stamp(3*e+3);
     }
     auto& out=outputs[index];
@@ -1529,6 +1649,7 @@ bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std:
 }
 void Renderer::State::init() {
     connect();
+    config.temporalUpscale=mobileGraphics && config.temporalUpscale && stereo && stereo->motion.available();
     setupFrames();
     upload();
     buildPipelines();
@@ -1537,10 +1658,11 @@ void Renderer::State::init() {
 void Renderer::State::releaseWorld() {
     vkDestroyPipeline(device,solid,nullptr);
     vkDestroyPipeline(device,stratus,nullptr);
+    vkDestroyPipeline(device,ribbons,nullptr);
     vkDestroyPipeline(device,waste,nullptr);
     vkDestroyPipeline(device,atmosphere,nullptr);
     vkDestroyPipeline(device,pigmentPass,nullptr);
-    solid=stratus=waste=atmosphere=pigmentPass=VK_NULL_HANDLE;
+    solid=stratus=ribbons=waste=atmosphere=pigmentPass=VK_NULL_HANDLE;
     powderLayer.destroy(device);
     for(auto* b : {&solidVertices,&solidIndices,&sparks}) b->destroy(device);
     for(auto* img : {&elevation,&detailMap,&relief,&rockMap,&panelMap,&clouds,&pigments}) img->destroy(device);
@@ -1553,6 +1675,10 @@ Renderer::State::~State(){
         releaseWorld();
         for(auto pipeline : {shadowPipeline,ground,glow,flora,finishPass})
             vkDestroyPipeline(device,pipeline,nullptr);
+#ifdef WORLDS_MOBILE
+        vkDestroyPipeline(device,motionPass,nullptr);
+        vkDestroyPipeline(device,reconstruct,nullptr);
+#endif
         for(auto& frame:frames) {
             for(auto& eye:frame.eyes) {
                 eye.uniform.destroy(device);
@@ -1622,8 +1748,15 @@ void Renderer::ripple(vec2 position,float time) {
     s.nextRipple=(s.nextRipple+1)%s.ripples.size();
 }
 void Renderer::setTarget(float hz){
+    if(state->config.targetHz==hz) return;
     state->config.targetHz=hz;
     state->resetResolution();
+}
+void Renderer::setFoveation(bool enabled) {
+    bool use=enabled && state->config.foveated;
+    if(use==state->useFoveation) return;
+    state->useFoveation=use;
+    resetHistory();
 }
 float Renderer::activeScale() const { return state->resolution.scale(); }
 glm::ivec2 Renderer::renderSize() const {
@@ -1650,7 +1783,12 @@ std::span<const uint32_t> Renderer::renderPixels(const Camera& camera,float time
 }
 Timings Renderer::timings() const { return state->timings; }
 std::string Renderer::gpuName() const { return state->properties.deviceName; }
-RenderSettings Renderer::settings() const { return state->config; }
+RenderSettings Renderer::settings() const {
+    auto active=state->config;
+    active.foveated=state->useFoveation;
+    active.temporalUpscale=state->upscale();
+    return active;
+}
 void Renderer::finish() { VK_CHECK(vkDeviceWaitIdle(state->device)); }
 
 } // namespace worlds

@@ -22,6 +22,7 @@ struct Bookmark {
 
 void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,const std::function<AppState()>& poll) {
     Renderer renderer(nullptr,world,options.graphics,&headset);
+    headset.motion.active=options.halfRate && headset.motion.available();
     Ambience audio;
     if(!options.mute) audio.start();
 
@@ -43,7 +44,9 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
     display.stats=options.stats;
     display.paused=options.guide;
     auto settings=renderer.settings();
-    display.foveated=settings.foveated;
+    display.canSynthesize=headset.motion.available();
+    display.canFoveate=mobileGraphics && settings.foveated;
+    std::array<bool,2> foveation{settings.foveated,settings.foveated && options.foveateHalfRate};
     display.multiview=settings.multiview;
     display.gsr=settings.gsr;
     std::vector<double> gpuSamples;
@@ -66,6 +69,22 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
     auto notify=[&](std::string message) {
         std::cout<<"VR | "<<message<<'\n';
         ui.notify(std::move(message),now);
+    };
+    auto configure=[&] {
+        display.halfRate=headset.motion.active;
+        display.displayHz=rate.hz();
+        display.foveated=foveation[display.halfRate];
+        renderer.setFoveation(display.foveated);
+        display.temporalUpscale=renderer.settings().temporalUpscale;
+        // The runtime schedules its own generated frames. Reserve headroom
+        // for compositing and leave xrWaitFrame in charge of all pacing.
+        float target=rate.hz()*(display.halfRate ? .5f : 1.f);
+        if(options.adaptiveVR && target>0) renderer.setTarget(target*1.17f);
+        std::cout<<"VR | Display "<<rate.hz()<<" Hz | "<<(options.adaptiveVR ? "adaptive ceiling " : "fixed scale ")
+                 <<settings.scale<<" | "<<(display.halfRate ? "frame synthesis requested" : "native cadence")
+                 <<" | "<<(display.foveated ? "foveated" : "uniform")
+                 <<(display.temporalUpscale ? " | TAAU" : "")<<"\n"<<std::flush;
+        ui.invalidate();
     };
     std::cout<<"VR | "<<worlds[current].name<<" | Click the left stick for controls.\n"<<std::flush;
     for(;;) {
@@ -95,13 +114,8 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
             controls.sample({},false);
             ui.invalidate();
         }
-        if(rate.observe(frame.interval,frame.displayHz)) {
-            // Budget about 80% of a display interval for both eyes. Leave
-            // time for compositing and streaming. OpenXR alone paces us.
-            if(options.adaptiveVR) renderer.setTarget(rate.hz()*1.17f);
-            std::cout<<"VR | Display "<<rate.hz()<<" Hz | "<<(options.adaptiveVR ? "adaptive ceiling " : "fixed scale ")
-                     <<settings.scale<<"\n"<<std::flush;
-        }
+        bool rateChanged=rate.observe(frame.interval,frame.displayHz);
+        if(rateChanged || !frames) configure();
         // Advance simulation once per predicted display interval. Never
         // simulate elapsed time spent in the system menu or loading a world.
         float dt=lastPrediction ? std::clamp(float(frame.predicted-lastPrediction)*1e-9f,0.f,.05f) : 0.f;
@@ -125,6 +139,15 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
             if(cmd.center) {
                 display.stats=!display.stats;
                 ui.invalidate();
+            }
+            if(cmd.use && display.canSynthesize) {
+                headset.motion.active=!headset.motion.active;
+                renderer.resetHistory();
+                configure();
+            }
+            if(cmd.fly && display.canFoveate) {
+                foveation[display.halfRate]=!display.foveated;
+                configure();
             }
             bool held=frame.layout==ControllerLayout::Simple ? frame.controls.view && frame.controls.world :
                                                               frame.controls.slow>.8f && frame.controls.boost>.8f;
@@ -151,6 +174,7 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
             playing=false;
             changing=true;
         }
+        vec3 locomotion{};
         if(playing) {
             if(cmd.fly) {
                 pilot.toggleFlight();
@@ -164,7 +188,9 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
             if(pilot.flying) cmd.motion=rig.flightInput(cmd.motion);
             bool grounded=pilot.grounded;
             int before=pilot.footsteps;
+            vec3 previousEye=pilot.eye+vec3(0,pilot.eyeOffset,0);
             pilot.advance(world,cmd.motion,dt);
+            if(headset.motion.active) locomotion=rig.locomotion(previousEye,pilot,world.cylinderRadius);
             int lift=pilot.liftHere(world);
             if(lift && lift!=station) notify(lift>0 ? "A    /    Ride up" : "A    /    Ride down");
             station=lift;
@@ -183,7 +209,7 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
         display.gpu=renderer.timings();
         auto overlay=ui.headset(world,worlds[current],display,now,quitProgress);
         auto cameras=rig.cameras(pilot,frame.views);
-        auto images=headset.acquire();
+        auto images=headset.acquire(locomotion);
         renderer.drawStereo(cameras,images,sceneTime,overlay,fade);
         headset.endFrame(true);
 

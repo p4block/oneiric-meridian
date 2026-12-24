@@ -48,6 +48,8 @@ Options launchOptions(jobject activity) {
     options.graphics.scale=1.f;
     options.graphics.foveated=true;
     options.graphics.gsr=true;
+    options.graphics.temporalUpscale=true;
+    options.halfRate=true;
     if(!intent) return options;
     auto type=env->GetObjectClass(intent);
     auto getString=env->GetMethodID(type,"getStringExtra","(Ljava/lang/String;)Ljava/lang/String;");
@@ -69,8 +71,13 @@ Options launchOptions(jobject activity) {
     options.guide=env->CallBooleanMethod(intent,getBool,key("guide"),JNI_FALSE);
     options.mute=env->CallBooleanMethod(intent,getBool,key("mute"),JNI_FALSE);
     options.adaptiveVR=env->CallBooleanMethod(intent,getBool,key("adaptive"),JNI_TRUE);
+    options.halfRate=env->CallBooleanMethod(intent,getBool,key("halfRate"),options.halfRate);
+    // On a normal launch, half rate starts uniform and full rate starts
+    // foveated. An explicit benchmark override applies to either mode.
+    options.foveateHalfRate=env->CallBooleanMethod(intent,getBool,key("foveated"),JNI_FALSE);
     options.graphics.foveated=env->CallBooleanMethod(intent,getBool,key("foveated"),options.graphics.foveated);
     options.graphics.gsr=env->CallBooleanMethod(intent,getBool,key("gsr"),options.graphics.gsr);
+    options.graphics.temporalUpscale=env->CallBooleanMethod(intent,getBool,key("taau"),options.graphics.temporalUpscale);
     options.graphics.multiview=env->CallBooleanMethod(intent,getBool,key("multiview"),options.graphics.multiview);
     auto scale=env->CallFloatMethod(intent,getFloat,key("scale"),options.graphics.scale);
     if(std::isfinite(scale)) options.graphics.scale=std::clamp(scale,.5f,1.f);

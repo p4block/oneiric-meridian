@@ -91,6 +91,7 @@ void main() {
     vec3 p=worldPos,n=normalize(worldNorm);
     vec3 view=normalize(p-eye*vec3(1.,mirror,1.));
     vec3 color;
+    float coverage=1.;
     if(kind==14u) {
         color=signalColor(tint.z)*tint.x;
     } else if(kind==15u) {
@@ -99,11 +100,18 @@ void main() {
         float head=1.-smoothstep(.0,.10,abs(t-(1.-travel)));
         float tail=.46+.64*(1.-smoothstep(.16,1.,t));
         color=signalColor(sat(tint.z+.36*t))*tint.x*(tail+.34*head);
+#ifdef WORLDS_MOBILE
+        // Integrate the strip across the pixel instead of sampling a
+        // bright hairline that can disappear completely between frames.
+        float pixel=max(.00001,length(vec2(dFdx(uv.x),dFdy(uv.x))));
+        float radius=worldNorm.x;
+        coverage=sat(min(2.*radius,.5*pixel+radius-abs(uv.x))/pixel);
+#endif
     } else if(kind==16u) {
         color=mix(vec3(.51,.026,.162),vec3(1.,.249,.191),tint.z)*tint.x;
         color*=1.-.28*uv.y;
     } else {
         color=lacquer(p,n,view);
     }
-    paint=vec4(color,1.);
+    paint=vec4(color,coverage);
 }

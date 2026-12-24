@@ -1,7 +1,9 @@
 // An opt-in Vulkan benchmark. Only the OpenXR display and tracking are
 // simulated. Use the same shaders, resources and submission code as the app.
 #include "interface.hpp"
+#include "stability.hpp"
 #include "stereo_display.hpp"
+#include <glm/gtc/packing.hpp>
 
 #ifndef __ANDROID__
 #include <png.h>
@@ -11,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -83,10 +86,10 @@ struct Offscreen : StereoDisplay {
         check(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
         check(vkQueueWaitIdle(queue));
     }
-    void layout(VkImage image,VkImageLayout from,VkImageLayout to) {
+    void layout(VkImage image,VkImageLayout from,VkImageLayout to,VkImageAspectFlags aspect=VK_IMAGE_ASPECT_COLOR_BIT) {
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.image=image;
-        barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+        barrier.subresourceRange={aspect,0,1,0,1};
         barrier.oldLayout=from;
         barrier.newLayout=to;
         barrier.srcAccessMask=from==VK_IMAGE_LAYOUT_UNDEFINED ? 0u : VkAccessFlags(VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_MEMORY_READ_BIT);
@@ -108,29 +111,51 @@ struct Offscreen : StereoDisplay {
         alloc.commandBufferCount=1;
         check(vkAllocateCommandBuffers(d,&alloc,&cmd));
         begin();
-        for(auto& eye:images) for(int j=0;j<2;j++) {
+        auto create=[&](auto& chain,VkExtent2D size,VkFormat fmt,int count) {
+            bool depth=fmt==Motion::depthFormat;
             VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
             ci.imageType=VK_IMAGE_TYPE_2D;
-            ci.extent={extent.width,extent.height,1};
-            ci.format=format;
+            ci.extent={size.width,size.height,1};
+            ci.format=fmt;
             ci.arrayLayers=ci.mipLevels=1;
             ci.samples=VK_SAMPLE_COUNT_1_BIT;
-            ci.usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-            auto& out=eye.emplace_back();
-            check(vkCreateImage(d,&ci,nullptr,&out));
-            VkMemoryRequirements req{};
-            vkGetImageMemoryRequirements(d,out,&req);
-            memory.push_back(allocate(req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
-            check(vkBindImageMemory(d,out,memory.back(),0));
-            layout(out,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            ci.usage=(depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+                     |VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            for(int j=0;j<count;++j) {
+                auto& out=chain.emplace_back();
+                check(vkCreateImage(d,&ci,nullptr,&out));
+                VkMemoryRequirements req{};
+                vkGetImageMemoryRequirements(d,out,&req);
+                memory.push_back(allocate(req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
+                check(vkBindImageMemory(d,out,memory.back(),0));
+                layout(out,VK_IMAGE_LAYOUT_UNDEFINED,depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                                           : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
+            }
+        };
+        for(auto& eye:images) create(eye,extent,format,2);
+        if(motion.active) for(auto& eye:motion.eyes) {
+            create(eye.vectors,motion.extent,Motion::vectorFormat,2);
+            create(eye.depth,motion.extent,Motion::depthFormat,3);
         }
         submit();
     }
-    void capture(VkImage image,const fs::path& file) {
-        // Read back only after the timed run has drained.
+    std::array<uint32_t,2> acquire(unsigned frame) {
+        for(unsigned e=0;e<2;++e) {
+            motion.eyes[e].depthIndex=(frame+e)%3;
+            motion.eyes[e].vectorIndex=(frame+1-e)%2;
+        }
+        return {frame%2,1-frame%2};
+    }
+    // Called after the timed run has drained, or in a separate untimed test.
+    void read(VkImage image,auto consume,VkFormat fmt=VK_FORMAT_UNDEFINED) {
+        auto size=fmt==VK_FORMAT_UNDEFINED ? extent : motion.extent;
+        bool depth=fmt==Motion::depthFormat;
+        auto aspect=depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        auto initial=depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkBuffer buffer;
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        info.size=VkDeviceSize(extent.width)*extent.height*4;
+        info.size=VkDeviceSize(size.width)*size.height*(fmt==Motion::vectorFormat ? 8 : 4);
         info.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         check(vkCreateBuffer(device,&info,nullptr,&buffer));
         VkMemoryRequirements req;
@@ -138,43 +163,105 @@ struct Offscreen : StereoDisplay {
         VkDeviceMemory mem=allocate(req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         check(vkBindBufferMemory(device,buffer,mem,0));
         begin();
-        layout(image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        layout(image,initial,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,aspect);
         VkBufferImageCopy copy{};
-        copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
-        copy.imageExtent={extent.width,extent.height,1};
+        copy.imageSubresource={aspect,0,0,1};
+        copy.imageExtent={size.width,size.height,1};
         vkCmdCopyImageToBuffer(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,buffer,1,&copy);
-        layout(image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        layout(image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,initial,aspect);
         submit();
         void* data{};
         check(vkMapMemory(device,mem,0,VK_WHOLE_SIZE,0,&data));
-#ifdef __ANDROID__
-        // The NDK has no libpng. PAM stores the RGBA bytes losslessly.
-        std::ofstream out(file,std::ios::binary);
-        out<<"P7\nWIDTH "<<extent.width<<"\nHEIGHT "<<extent.height
-           <<"\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
-        out.write(static_cast<const char*>(data),info.size);
-        out.close();
-        bool ok=out.good();
-#else
-        png_image png{};
-        png.version=PNG_IMAGE_VERSION;
-        png.width=extent.width;
-        png.height=extent.height;
-        png.format=PNG_FORMAT_RGBA;
-        bool ok=png_image_write_to_file(&png,file.c_str(),false,data,0,nullptr);
-#endif
+        consume(static_cast<const uint8_t*>(data));
         vkUnmapMemory(device,mem);
         vkDestroyBuffer(device,buffer,nullptr);
         vkFreeMemory(device,mem,nullptr);
+    }
+    void capture(VkImage image,const fs::path& file) {
+        bool ok=false;
+        read(image,[&](const uint8_t* data) {
+#ifdef __ANDROID__
+            // The NDK has no libpng. PAM stores the RGBA bytes losslessly.
+            std::ofstream out(file,std::ios::binary);
+            out<<"P7\nWIDTH "<<extent.width<<"\nHEIGHT "<<extent.height
+               <<"\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+            out.write(reinterpret_cast<const char*>(data),size_t(extent.width)*extent.height*4);
+            out.close();
+            ok=out.good();
+#else
+            png_image png{};
+            png.version=PNG_IMAGE_VERSION;
+            png.width=extent.width;
+            png.height=extent.height;
+            png.format=PNG_FORMAT_RGBA;
+            ok=png_image_write_to_file(&png,file.c_str(),false,data,0,nullptr);
+#endif
+        });
         if(!ok) throw std::runtime_error("Cannot write "+file.string());
     }
     void close() noexcept override {
         if(!device) return;
         vkDestroyCommandPool(device,pool,nullptr);
         for(auto& eye:images) for(auto img:eye) vkDestroyImage(device,img,nullptr);
+        for(auto& eye:motion.eyes) {
+            for(auto img:eye.vectors) vkDestroyImage(device,img,nullptr);
+            for(auto img:eye.depth) vkDestroyImage(device,img,nullptr);
+        }
         for(auto mem:memory) vkFreeMemory(device,mem,nullptr);
     }
 };
+
+// Check the compositor inputs on actual GPU images, outside the timed run.
+// The two eyes deliberately turn in different directions. Test a cut, an
+// unchanged pose with new jitter, then a known rotation and translation.
+void checkSynthesis(Offscreen& display,Renderer& renderer,const std::array<Camera,2>& base) {
+    int n=int(display.motion.extent.width);
+    std::vector<float> depth(n*n);
+    float worst=0;
+    renderer.resetHistory();
+    for(unsigned i=0;i<3;++i) {
+        auto eyes=base;
+        if(i==2) for(int e=0;e<2;++e) {
+            auto turn=glm::angleAxis(e ? .013f : -.011f,eyes[e].up);
+            eyes[e].forward=turn*eyes[e].forward;
+            eyes[e].right=turn*eyes[e].right;
+            eyes[e].eye.z+=.02f;
+        }
+        renderer.drawStereo(eyes,display.acquire(i),2.f);
+        renderer.finish();
+        for(int e=0;e<2;++e) {
+            auto& aux=display.motion.eyes[e];
+            display.read(aux.depth[aux.depthIndex],[&](const uint8_t* data) {
+                std::memcpy(depth.data(),data,depth.size()*sizeof(float));
+            },StereoDisplay::Motion::depthFormat);
+            display.read(aux.vectors[aux.vectorIndex],[&](const uint8_t* data) {
+                auto& c=eyes[e];
+                mat4 last=base[e].projection(1.f);
+                for(int y=0;y<n;++y) for(int x=0;x<n;++x) {
+                    int p=y*n+x;
+                    auto packed=reinterpret_cast<const uint32_t*>(data)+2*p;
+                    vec3 v(glm::unpackHalf2x16(packed[0]),glm::unpackHalf2x16(packed[1]).x);
+                    float z=depth[p];
+                    vec3 expected{};
+                    if(i==2) {
+                        vec2 xy=(vec2(x,y)+.5f)*(2.f/n)-1.f;
+                        vec2 t=(xy-vec2(c.shiftX,c.shift))*c.halfTangents;
+                        vec3 ray=c.forward+c.right*t.x-c.up*t.y;
+                        float inv=(1-z)/.048f+z/48000.f;
+                        vec4 prev=last*vec4(ray,0.f)+(last*vec4(c.eye,1.f))*inv;
+                        if(prev.w>.001f)
+                            expected=vec3(xy-vec2(prev)/prev.w,(.048f*inv/(1.f-.048f/48000.f))*(1.f/prev.w-1.f));
+                    }
+                    float error=glm::length(expected-v);
+                    if(!(z>=0 && z<=1 && std::isfinite(error))) worst=INFINITY;
+                    else worst=std::max(worst,error);
+                }
+            },StereoDisplay::Motion::vectorFormat);
+        }
+    }
+    if(!(worst<.0005f)) throw std::runtime_error(std::format("Incorrect synthesis vectors, NDC error {}",worst));
+    std::cout<<std::format("Motion and depth checked | maximum NDC error {:.7f}\n",worst);
+}
 
 double percentile(std::vector<double> samples,double q) {
     std::sort(samples.begin(),samples.end());
@@ -187,9 +274,9 @@ int main(int argc,char** argv) try {
     using namespace worlds;
     using Clock=std::chrono::steady_clock;
     int count=96,size=1504,view=0;
-    bool motion=false,stats=false,vary=false,pico4=false;
+    bool motion=false,stats=false,vary=false,pico4=false,synthesis=false;
     fs::path capture,csv;
-    std::string_view worldId;
+    std::string_view worldId,stability;
     RenderSettings settings;
     settings.scale=.875f;
     for(int i=1;i<argc;++i) {
@@ -206,8 +293,9 @@ int main(int argc,char** argv) try {
         };
         if(arg=="--help") {
             std::cout<<"bench_stereo --csv FILE [--frames N] [--world ID] [--view N] [--size SIDE]\n"
-                     <<"  [--scale 0.5..1] [--multiview] [--foveated] "<<(mobileGraphics ? "[--gsr] " : "")
-                     <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--pico4] [--motion] [--vary-scale] [--capture DIR]\n";
+                     <<"  [--scale 0.5..1] [--multiview] [--foveated] "<<(mobileGraphics ? "[--gsr] [--synthesis] [--taau] " : "")
+                     <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--pico4] [--motion] [--vary-scale] [--capture DIR]\n"
+                     <<"  [--stability still|turn|sway|scale] [--no-taa]\n";
             return 0;
         }
         if(arg=="--world") worldId=next();
@@ -228,20 +316,41 @@ int main(int argc,char** argv) try {
         else if(arg=="--foveated") settings.foveated=true;
         else if(arg=="--multiview") settings.multiview=true;
         else if(arg=="--gsr" && mobileGraphics) settings.gsr=true;
+        else if(arg=="--synthesis" && mobileGraphics) synthesis=true;
+        else if(arg=="--taau" && mobileGraphics) settings.temporalUpscale=true;
         else if(arg=="--vary-scale") vary=true;
         else if(arg=="--pico4") pico4=true;
         else if(arg=="--motion") motion=true;
+        else if(arg=="--no-taa") settings.temporal=false;
+        else if(arg=="--stability") {
+            stability=next();
+            if(stability!="still" && stability!="turn" && stability!="sway" && stability!="scale")
+                throw std::invalid_argument("Use --stability still, turn, sway or scale.");
+        }
         else if(arg=="--stats" && hasUI) stats=true;
         else throw std::invalid_argument("Unknown option "+std::string(arg));
     }
     if(csv.empty()) throw std::invalid_argument("Specify --csv FILE.");
+    if(synthesis && !settings.temporal) throw std::invalid_argument("Synthesis requires temporal history.");
+    if(settings.temporalUpscale && (!synthesis || settings.foveated || settings.gsr))
+        throw std::invalid_argument("Use --taau with --synthesis, uniform shading and no --gsr.");
+    if(!stability.empty() && (count<2 || motion || stats))
+        throw std::invalid_argument("Stability requires at least two frames and excludes --motion and --stats.");
+    if(stability=="scale") vary=true;
     if(csv.has_parent_path()) fs::create_directories(csv.parent_path());
     std::ofstream out(csv);
     out.exceptions(std::ios::badbit|std::ios::failbit);
-    out<<"profile,world,view,render_px,output_px,multiview,gsr,foveated,pairs,draws,record_ms,scene_ms,air_ms,finish_ms,gpu_ms,gpu_p95_ms,wall_ms,projection,motion,vary_scale\n";
+    out<<"profile,world,view,render_px,output_px,multiview,gsr,foveated,pairs,";
+    if(stability.empty()) out<<"draws,record_ms,scene_ms,air_ms,finish_ms,gpu_ms,gpu_p95_ms,wall_ms,projection,motion,vary_scale,taa,synthesis,taau\n";
+    else out<<"projection,taa,test,eye,center_mae,center_rms,center_flash_pct,center_edge_rms,"
+              "outer_mae,outer_rms,outer_flash_pct,outer_edge_rms,synthesis,taau\n";
     if(!capture.empty()) fs::create_directories(capture);
     Offscreen display;
     display.extent={uint32_t(size),uint32_t(size)};
+    if(synthesis) {
+        display.motion.active=true;
+        display.motion.extent={uint32_t(size/4),uint32_t(size/4)};
+    }
     World world;
     std::unique_ptr<Renderer> renderer;
     for(const auto& spec:catalog()) {
@@ -255,6 +364,7 @@ int main(int argc,char** argv) try {
         r.resize(size,size,settings.scale);
         if(settings.foveated && !r.settings().foveated) throw std::runtime_error("Foveation unavailable.");
         if(settings.multiview && !r.settings().multiview) throw std::runtime_error("Multiview unavailable.");
+        if(settings.temporalUpscale && !r.settings().temporalUpscale) throw std::runtime_error("TAAU unavailable.");
         for(size_t vi=0;vi<world.views.size();++vi) {
             if(view && int(vi+1)!=view) continue;
             Pilot pilot;
@@ -279,8 +389,54 @@ int main(int argc,char** argv) try {
             hud.foveated=r.settings().foveated;
             hud.multiview=r.settings().multiview;
             hud.gsr=r.settings().gsr;
+            hud.temporalUpscale=r.settings().temporalUpscale;
+            hud.canSynthesize=hud.halfRate=synthesis;
+            hud.displayHz=72;
             auto overlay=stats ? ui.headset(world,spec,hud,0,0) : nullptr;
+            if(synthesis) {
+                TrackingRig test;
+                Pilot copy=pilot;
+                test.track(copy,eyes);
+                checkSynthesis(display,r,test.cameras(copy,eyes));
+            }
             r.resetHistory();
+            if(!stability.empty()) {
+                rig.track(pilot,eyes);
+                const auto base=rig.cameras(pilot,eyes);
+                Stability scores[2];
+                for(int i=-64;i<count;++i) {
+                    if(stability=="scale") {
+                        float step=settings.scale>.96875f ? -1.f/32 : 1.f/32;
+                        r.resize(size,size,settings.scale+(i>=count/2 ? step : 0));
+                    }
+                    auto cameras=base;
+                    float angle=Stability::yaw(stability,i,synthesis);
+                    for(auto& c:cameras) {
+                        auto turn=glm::angleAxis(angle,c.up);
+                        c.forward=turn*c.forward;
+                        c.right=turn*c.right;
+                    }
+                    auto pair=display.acquire(unsigned(i+64));
+                    r.drawStereo(cameras,pair,2.f); // freeze animation, keep temporal jitter
+                    if(i<0) continue;
+                    r.finish();
+                    for(int e=0;e<2;++e) {
+                        VkImage image=display.images[e][pair[e]];
+                        display.read(image,[&](const uint8_t* data){ scores[e].add(data,size,base[e],angle); });
+                        if(i==count-1 && !capture.empty())
+                            display.capture(image,capture/std::format("{}-{}-{}.{}",spec.id,vi+1,e,imageExtension));
+                    }
+                }
+                for(int e=0;e<2;++e) {
+                    out<<std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}",mobileGraphics?"mobile":"desktop",
+                        spec.id,vi+1,r.renderSize().x,size,int(settings.multiview),int(settings.gsr),
+                        int(settings.foveated),count,pico4?"pico4":"asymmetric",int(settings.temporal),stability,e);
+                    scores[e].write(out);
+                    out<<','<<int(synthesis)<<','<<int(settings.temporalUpscale)<<'\n';
+                }
+                out.flush();
+                continue;
+            }
             std::vector<double> scene,air,finish,total,draws,record;
             std::array<uint32_t,2> indices{};
             Clock::time_point start;
@@ -303,8 +459,7 @@ int main(int argc,char** argv) try {
                     }
                 }
                 rig.track(pilot,eyes);
-                uint32_t n=unsigned(i)%2;
-                indices={n,1-n};
+                indices=display.acquire(unsigned(i));
                 r.drawStereo(rig.cameras(pilot,eyes),indices,t,overlay);
                 if(i>=warmup) {
                     auto timing=r.timings();
@@ -322,12 +477,12 @@ int main(int argc,char** argv) try {
             if(total.empty()) throw std::runtime_error("GPU timestamps unavailable.");
             if(total.size()!=size_t(count))
                 std::cerr<<spec.id<<" view "<<vi+1<<" | missing "<<count-total.size()<<" GPU samples\n";
-            out<<std::format("{},{},{},{},{},{},{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{},{},{}\n",
+            out<<std::format("{},{},{},{},{},{},{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{},{},{},{},{},{}\n",
                 mobileGraphics?"mobile":"desktop",spec.id,vi+1,r.renderSize().x,size,
                 int(r.settings().multiview),int(settings.gsr),int(r.settings().foveated),total.size(),
                 percentile(draws,.5),percentile(record,.5),percentile(scene,.5),percentile(air,.5),
                 percentile(finish,.5),percentile(total,.5),percentile(total,.95),wall,
-                pico4?"pico4":"asymmetric",int(motion),int(vary));
+                pico4?"pico4":"asymmetric",int(motion),int(vary),int(settings.temporal),int(synthesis),int(settings.temporalUpscale));
             out.flush();
             if(!capture.empty()) for(int eye=0;eye<2;++eye)
                 display.capture(display.images[eye][indices[eye]],capture/std::format("{}-{}-{}.{}",spec.id,vi+1,eye,imageExtension));

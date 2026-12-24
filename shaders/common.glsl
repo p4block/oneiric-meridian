@@ -11,7 +11,7 @@ struct CameraData {
     vec4 upTanY;
     vec4 forwardShift;
     vec4 resolution; // scene pixels, output pixels
-    vec4 options;    // history weight, grain (mobile: foveation), sharpening, sRGB surface
+    vec4 options;    // history weight, grain (mobile: foveation), sharpening (mobile: 1 GSR, 2 TAAU), sRGB surface
     vec4 jitter;     // current jitter in NDC, frame number and horizontal shift
     vec4 activeArea; // Current and previous viewport fractions
     vec4 viewportOrigin; // Scene origin in pixels, previous history origin in UV

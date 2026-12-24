@@ -53,6 +53,18 @@ Input TrackingRig::flightInput(Input input) const {
     return input;
 }
 
+vec3 TrackingRig::locomotion(vec3 previousEye,const Pilot& pilot,float radius) const {
+    // Sample after room-scale tracking, on either side of the simulation
+    // step. OpenXR already knows the physical movement of the two eyes.
+    vec3 delta=pilot.eye+vec3(0,pilot.eyeOffset,0)-previousEye;
+    if(radius>0) {
+        if(std::abs(delta.x)>radius) return {}; // discontinuous chart change
+        delta.x*=std::max(.04f,1.f-previousEye.y/radius);
+    }
+    // The reflected yaw matrix in toWorld is its own inverse.
+    return toWorld(delta,pilot.yaw-heading);
+}
+
 std::array<Camera,2> TrackingRig::cameras(const Pilot& pilot,const TrackedViews& views) const {
     std::array<Camera,2> result;
     vec3 center=pilot.eye+vec3(0,last.y-originY+pilot.eyeOffset,0);

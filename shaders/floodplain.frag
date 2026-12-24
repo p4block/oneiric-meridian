@@ -125,9 +125,15 @@ vec3 flood(vec3 d,vec3 p,float dist,vec3 base,float raw) {
 void main(){
     ivec2 pixel=scenePixel();
     float raw=texelFetch(depthImage,pixel,0).x;
-    vec3 base=texelFetch(scene,pixel,0).rgb;
+    vec4 surface=texelFetch(scene,pixel,0);
+    vec3 base=surface.rgb;
     vec3 ray=viewRay(uv);
     vec3 d=normalize(ray);
+#ifdef WORLDS_MOBILE
+    // Thin lights are composited over opaque surfaces in the mesh pass.
+    // Complete partially covered pixels where they cross the sky.
+    if(raw>0. && surface.a<1.) base+=dusk(abs(d.y))*(1.-surface.a);
+#endif
     vec3 pos=eye+ray*(.048/max(raw,.000001));
     float dist=length(pos-eye);
     vec3 color;

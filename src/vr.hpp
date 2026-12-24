@@ -22,6 +22,7 @@ public:
     void reset(){ calibrated=false; }
     void track(Pilot& pilot,const TrackedViews& views,float turn=0.f);
     Input flightInput(Input input) const;
+    vec3 locomotion(vec3 previousEye,const Pilot& pilot,float cylinderRadius) const;
     std::array<Camera,2> cameras(const Pilot& pilot,const TrackedViews& views) const;
 };
 

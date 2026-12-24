@@ -22,7 +22,9 @@ struct Display {
     bool architectural{};
     ControllerLayout layout{};
     glm::ivec2 renderSize{};
-    bool foveated{},multiview{},gsr{};
+    bool foveated{},multiview{},gsr{},temporalUpscale{};
+    bool canSynthesize{},halfRate{},canFoveate{};
+    int displayHz{};
 };
 
 enum class Action { None,Resume,Quit,Stats,Fullscreen,Sound,Motion,AA,NextWorld,Lens,View1,View2,View3,View4,View5 };

@@ -157,6 +157,7 @@ struct Batch {
     float radius;
     bool stratus=false;
     float mobileRange{}; // Optional distance to the nearest point of the bounding sphere
+    bool coverage=false; // Draw partially covered lights over opaque geometry.
 };
 struct Spark {
     vec3 position;

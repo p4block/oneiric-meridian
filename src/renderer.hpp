@@ -18,6 +18,7 @@ struct RenderSettings {
     bool validation=false;
     bool uncapped=false;
     bool gsr=false;
+    bool temporalUpscale=false;
     bool multiview=false;
     bool foveated=false;
 };
@@ -39,6 +40,7 @@ public:
     void ripple(vec2 position,float time);
     void setTemporal(bool enabled);
     void setTarget(float hz);
+    void setFoveation(bool enabled);
     float activeScale() const;
     glm::ivec2 renderSize() const;
     bool draw(const Camera& camera, float time, const std::string& capture={},const Overlay* overlay=nullptr);

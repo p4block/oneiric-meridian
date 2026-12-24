@@ -96,6 +96,8 @@ void OpenXR::initialize() {
     if(refreshRate) extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
     XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
 #ifdef __ANDROID__
+    bool synthesize=mobileGraphics && pico && has(XR_EXT_FRAME_SYNTHESIS_EXTENSION_NAME);
+    if(synthesize) extensions.push_back(XR_EXT_FRAME_SYNTHESIS_EXTENSION_NAME);
     if(!has(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME))
         throw std::runtime_error("Missing XR_KHR_android_create_instance.");
     extensions.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
@@ -137,7 +139,18 @@ void OpenXR::initialize() {
     XR_CHECK(xrEnumerateViewConfigurationViews(instance,system,stereoType,0,&count,nullptr));
     if(count!=2) throw std::runtime_error("Two OpenXR stereo views are required.");
     XrViewConfigurationView views[2]={{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+#ifdef __ANDROID__
+    XrFrameSynthesisConfigViewEXT mv[2]={{XR_TYPE_FRAME_SYNTHESIS_CONFIG_VIEW_EXT},
+                                         {XR_TYPE_FRAME_SYNTHESIS_CONFIG_VIEW_EXT}};
+    if(synthesize) for(int i=0;i<2;++i) views[i].next=&mv[i];
+#endif
     XR_CHECK(xrEnumerateViewConfigurationViews(instance,system,stereoType,2,&count,views));
+#ifdef __ANDROID__
+    if(synthesize) {
+        motion.extent={std::max(mv[0].recommendedMotionVectorImageRectWidth,mv[1].recommendedMotionVectorImageRectWidth),
+                       std::max(mv[0].recommendedMotionVectorImageRectHeight,mv[1].recommendedMotionVectorImageRectHeight)};
+    }
+#endif
     auto& [l,r]=views;
     for(const auto& view:views)
         std::cout<<"OpenXR | Eye recommended "<<view.recommendedImageRectWidth<<"x"<<view.recommendedImageRectHeight
@@ -238,33 +251,61 @@ void OpenXR::createSwapchains() {
     XR_CHECK(xrEnumerateSwapchainFormats(session,0,&count,nullptr));
     std::vector<int64_t> formats(count);
     XR_CHECK(xrEnumerateSwapchainFormats(session,count,&count,formats.data()));
+    auto supports=[&](VkFormat f){ return std::find(formats.begin(),formats.end(),f)!=formats.end(); };
     for(auto candidate:{VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_B8G8R8A8_SRGB,
                         VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_B8G8R8A8_UNORM}) {
-        if(std::find(formats.begin(),formats.end(),candidate)!=formats.end()) {
+        if(supports(candidate)) {
             format=candidate;
             break;
         }
     }
     if(format==VK_FORMAT_UNDEFINED) throw std::runtime_error("No RGBA8 OpenXR swapchain format.");
-    XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-    info.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-    info.format=format;
-    info.width=extent.width;
-    info.height=extent.height;
-    info.sampleCount=info.faceCount=info.arraySize=info.mipCount=1;
-    for(size_t eye=0;eye<chains.size();++eye) {
-        auto& chain=chains[eye];
-        XR_CHECK(xrCreateSwapchain(session,&info,&chain));
-        XR_CHECK(xrEnumerateSwapchainImages(chain,0,&count,nullptr));
+    auto create=[&](XrSwapchainSubImage& sub,std::vector<VkImage>& dest,VkExtent2D size,
+                    VkFormat fmt,XrSwapchainUsageFlags usage) {
+        XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        info.usageFlags=usage;
+        info.format=fmt;
+        info.width=size.width;
+        info.height=size.height;
+        info.sampleCount=info.faceCount=info.arraySize=info.mipCount=1;
+        XR_CHECK(xrCreateSwapchain(session,&info,&sub.swapchain));
+        XR_CHECK(xrEnumerateSwapchainImages(sub.swapchain,0,&count,nullptr));
         std::vector<XrSwapchainImageVulkanKHR> buffers(count,{XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
-        XR_CHECK(xrEnumerateSwapchainImages(chain,count,&count,
+        XR_CHECK(xrEnumerateSwapchainImages(sub.swapchain,count,&count,
                  reinterpret_cast<XrSwapchainImageBaseHeader*>(buffers.data())));
-        for(auto& buffer:buffers) images[eye].push_back(buffer.image);
+        for(auto& buffer:buffers) dest.push_back(buffer.image);
+        sub.imageRect.extent={int32_t(size.width),int32_t(size.height)};
+    };
+    for(size_t eye=0;eye<projections.size();++eye) {
         auto& view=projections[eye];
         view.type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-        view.subImage.swapchain=chain;
-        view.subImage.imageRect.extent={int32_t(extent.width),int32_t(extent.height)};
+        create(view.subImage,images[eye],extent,format,XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT);
     }
+#ifdef __ANDROID__
+    if(!supports(Motion::vectorFormat) || !supports(Motion::depthFormat)) motion.extent={};
+    if(motion.available()) try {
+        for(size_t eye=0;eye<synthesis.size();++eye) {
+            auto& info=synthesis[eye];
+            info.type=XR_TYPE_FRAME_SYNTHESIS_INFO_EXT;
+            info.layerFlags=XR_FRAME_SYNTHESIS_INFO_REQUEST_RELAXED_FRAME_INTERVAL_BIT_EXT;
+            info.motionVectorScale={1,1,1,1};
+            info.appSpaceDeltaPose.orientation.w=1;
+            info.nearZ=.048f;
+            info.farZ=48000.f;
+            info.maxDepth=1;
+            auto& targets=motion.eyes[eye];
+            create(info.motionVectorSubImage,targets.vectors,motion.extent,Motion::vectorFormat,
+                   XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_SAMPLED_BIT);
+            create(info.depthSubImage,targets.depth,motion.extent,Motion::depthFormat,
+                   XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_SAMPLED_BIT);
+        }
+        std::cout<<"OpenXR | Frame synthesis available, "<<motion.extent.width<<"x"<<motion.extent.height
+                 <<" depth and motion per eye\n";
+    } catch(const std::runtime_error& error) {
+        std::cerr<<"OpenXR | Frame synthesis unavailable. "<<error.what()<<"\n";
+        motion={};
+    }
+#endif
     std::cout<<"Stereo | "<<extent.width<<"x"<<extent.height<<" per eye | OpenXR pacing\n";
 }
 
@@ -275,11 +316,19 @@ void OpenXR::close() noexcept {
     if(frameBegun) {
         try { endFrame(false); } catch(...) {}
     }
-    for(size_t i=0;i<chains.size();++i) {
+    auto destroy=[](XrSwapchainSubImage& image) {
+        if(image.swapchain) xrDestroySwapchain(image.swapchain);
+        image={};
+    };
+    for(size_t i=0;i<projections.size();++i) {
         images[i].clear();
-        if(chains[i]) xrDestroySwapchain(chains[i]);
-        chains[i]=XR_NULL_HANDLE;
+        destroy(projections[i].subImage);
+#ifdef __ANDROID__
+        destroy(synthesis[i].motionVectorSubImage);
+        destroy(synthesis[i].depthSubImage);
+#endif
     }
+    motion={};
     if(space) xrDestroySpace(space);
     space=XR_NULL_HANDLE;
     xrDestroySession(session);
@@ -529,15 +578,28 @@ OpenXR::Frame OpenXR::beginFrame() {
     return frame;
 }
 
-std::array<uint32_t,2> OpenXR::acquire() {
+std::array<uint32_t,2> OpenXR::acquire([[maybe_unused]] vec3 locomotion) {
     std::array<uint32_t,2> indices{};
     XrSwapchainImageAcquireInfo request{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
     XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wait.timeout=XR_INFINITE_DURATION;
-    for(size_t eye=0;eye<chains.size();++eye) {
-        XR_CHECK(xrAcquireSwapchainImage(chains[eye],&request,&indices[eye]));
-        XR_CHECK(xrWaitSwapchainImage(chains[eye],&wait));
-        acquired[eye]=true;
+    size_t count=0;
+    auto get=[&](XrSwapchainSubImage sub,uint32_t& index) {
+        XR_CHECK(xrAcquireSwapchainImage(sub.swapchain,&request,&index));
+        XR_CHECK(xrWaitSwapchainImage(sub.swapchain,&wait));
+        acquired[count++]=sub.swapchain;
+    };
+    for(size_t eye=0;eye<projections.size();++eye) {
+        get(projections[eye].subImage,indices[eye]);
+#ifdef __ANDROID__
+        projections[eye].next=motion.active ? &synthesis[eye] : nullptr;
+        if(motion.active) {
+            synthesis[eye].appSpaceDeltaPose.position={locomotion.x,locomotion.y,locomotion.z};
+            auto& targets=motion.eyes[eye];
+            get(synthesis[eye].motionVectorSubImage,targets.vectorIndex);
+            get(synthesis[eye].depthSubImage,targets.depthIndex);
+        }
+#endif
     }
     return indices;
 }
@@ -546,9 +608,9 @@ void OpenXR::endFrame(bool rendered) {
     // All Vulkan commands were submitted to the queue bound to this
     // session. The compositor performs the GPU synchronization.
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    for(size_t i=0;i<chains.size();++i) if(acquired[i]) {
-        XR_CHECK(xrReleaseSwapchainImage(chains[i],&release));
-        acquired[i]=false;
+    for(auto& chain:acquired) if(chain) {
+        XR_CHECK(xrReleaseSwapchainImage(chain,&release));
+        chain=XR_NULL_HANDLE;
     }
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     layer.space=space;

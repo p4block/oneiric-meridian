@@ -3,7 +3,7 @@
 #include "ink.glsl"
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 paint;
-layout(binding=10) uniform sampler2D interfaceLayer;
+#include "present.glsl"
 layout(binding=9) uniform sampler2D resolved;
 vec3 at(vec2 pixel) {
     vec2 st=clamp(pixel,vec2(.5),cam.resolution.xy-.5)+cam.viewportOrigin.xy;
@@ -13,17 +13,10 @@ vec3 at(vec2 pixel) {
 #ifdef WORLDS_MOBILE
 #include "sgsr.glsl"
 #else
-// Combine the two central taps of a cubic reconstruction in the sampler.
-// Omit the four low-weight corners and renormalise the remaining five taps.
+#include "cubic.glsl"
 vec3 upscale(vec2 pixel) {
-    vec2 base=floor(pixel-.5)+.5;
-    vec2 f=pixel-base;
-    vec2 w0=f*(-.5+f*(1.-.5*f));
-    vec2 w1=1.+f*f*(-2.5+1.5*f);
-    vec2 w2=f*(.5+f*(2.-1.5*f));
-    vec2 w3=.5*f*f*(f-1.);
-    vec2 w=w1+w2;
-    vec2 center=base+w2/w;
+    Cubic k=cubicKernel(pixel);
+    vec2 base=k.base,center=k.center,w0=k.low,w=k.mid,w3=k.high;
     vec3 c=at(center)*(w.x*w.y);
     c+=at(vec2(base.x-1.,center.y))*(w0.x*w.y);
     c+=at(vec2(base.x+2.,center.y))*(w3.x*w.y);
@@ -37,7 +30,7 @@ void main() {
     bool stereo=cam.uiEffects.w>0.;
 #ifdef WORLDS_MOBILE
     vec3 c;
-    if(cam.options.z>0. && cam.resolution.x<cam.resolution.z) {
+    if(cam.options.z>0. && (cam.resolution.x<cam.resolution.z || cam.options.y>0.)) {
         c=sgsr(pixel);
     } else {
         vec2 grid=pixel-.5;
@@ -97,26 +90,5 @@ void main() {
         c+=((n+m)-1.)*cam.options.y;
     }
 #endif
-    c=clamp(c,0.,1.);
-    if(cam.uiEffects.x>0.){
-        c*=1.-cam.uiEffects.y;
-        vec2 point=gl_FragCoord.xy;
-        if(stereo) {
-            // A 1440 x 1080 virtual canvas at 1.5 m. Cancel subpixel
-            // scene jitter for text so it remains still across frames.
-            vec3 ray=viewRay(uv+cam.jitter.xy*.5);
-            float t=(1.5-cam.panelForward.w)/max(.001,dot(ray,cam.panelForward.xyz));
-            vec2 pos=vec2(dot(ray,cam.panelRight.xyz),dot(ray,cam.panelUp.xyz))*t
-                    +vec2(cam.panelRight.w,cam.panelUp.w);
-            point=vec2(720,540)+pos*vec2(1060,-1060);
-        }
-        vec2 st=(point-cam.uiRect.xy)/cam.uiRect.zw;
-        if(all(greaterThanEqual(st,vec2(0))) && all(lessThan(st,vec2(1)))) {
-            vec4 ui=textureLod(interfaceLayer,st,0.).bgra*cam.uiEffects.x;
-            c=c*(1.-ui.a)+ui.rgb;
-        }
-    }
-    c*=1.-cam.uiEffects.z;
-    if(cam.options.w>0.) c=mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));
-    paint=vec4(c,1.);
+    paint=present(c,uv,stereo);
 }

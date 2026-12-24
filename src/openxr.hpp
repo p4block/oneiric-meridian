@@ -42,7 +42,7 @@ public:
         bool focused{},render{},rebase{};
     };
     Frame beginFrame();
-    std::array<uint32_t,2> acquire();
+    std::array<uint32_t,2> acquire(vec3 locomotion);
     void endFrame(bool rendered);
 
 private:
@@ -55,13 +55,15 @@ private:
     struct {
         XrAction move{},turn{},slow{},boost{},use{},fly{},view{},world{},guide{},center{},slower{},faster{};
     } input;
-    std::array<XrSwapchain,2> chains{};
     std::array<XrCompositionLayerProjectionView,2> projections{};
+#ifdef __ANDROID__
+    std::array<XrFrameSynthesisInfoEXT,2> synthesis{};
+#endif
     XrSessionState state=XR_SESSION_STATE_UNKNOWN;
     XrTime displayTime{},spaceChange{};
     float displayHz{};
     bool enable2{},pico{},refreshRate{},running{},exitRequested{},frameBegun{};
-    std::array<bool,2> acquired{};
+    std::array<XrSwapchain,6> acquired{};
 
     void check(XrResult result,const char* operation) const;
     template<class Fn> Fn function(const char* name) const;
