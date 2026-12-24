@@ -18,14 +18,14 @@ vec2 sgsrTap(float x,float y,float contrast,float scale) {
 // Pixel coordinates refer to the active rectangle inside a larger image.
 vec3 sgsr(vec2 pixel) {
     vec3 rgb=at(pixel);
-    // Keep full GSR detail in the central 30 degrees. With foveation,
-    // taper its contribution to zero by 41 degrees, where most source
+    // Keep full GSR detail in the central 25 degrees. With foveation,
+    // taper its contribution to zero by 34 degrees, where most source
     // fragments already span several pixels. The UI is composited later.
     float strength=1.;
     if(cam.options.y>0.) {
         vec2 p=uv*2.-1.-vec2(cam.jitter.w,cam.forwardShift.w);
         vec2 slope=p*vec2(cam.rightTanX.w,cam.upTanY.w);
-        strength=1.-smoothstep(.59*.59,.87*.87,dot(slope,slope));
+        strength=1.-smoothstep(.47*.47,.68*.68,dot(slope,slope));
         if(strength<=0.) return rgb;
     }
     vec2 grid=pixel+vec2(-.5,.5);

@@ -193,6 +193,9 @@ vec3 cloudSea(vec3 c,vec3 d,float dist) {
         vec3 p=origin+t*ray;
         float altitude=r-length(p.xy);
         float envelope=smoothstep(114.,362.,altitude);
+        // Below the cloud base the sample has zero extinction. On the
+        // descent most steps can skip all three wind-field lookups.
+        if(envelope==0.) continue;
         vec3 coord=(p+vec3(0,r,0))*vec3(.00079,.00118,.00069)+offset;
         vec4 mass=windField(coord);
         vec4 curl=windField(coord*4.38+mass.gbr*.14+.079*bristle);

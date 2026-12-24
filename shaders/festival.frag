@@ -129,13 +129,20 @@ void main(){
     float bounce=smoothstep(1.,8.,p.y)+.4;
     body+=vec3(.036,.024,.094)*bounce*sat(stain.a+salt);
     const vec3 origin=vec3(-64,-4,-44),span=vec3(128,80,160);
-    vec2 street=sampleVolume(lighting,(p+n*.64-origin)/span).gb;
+    vec3 field=sampleVolume(lighting,(p+n*.64-origin)/span).rgb;
+    vec2 street=field.gb;
     vec3 margin=min(p-origin,origin+span-p);
     street*=smoothstep(0.,2.,min(margin.x,min(margin.y,margin.z)));
     body*=1.-.6*street.y;
     float bounceLight=street.x*(kind==24u?.23:kind==32u?.58:.81);
     body+=vec3(.95,.39,.115)*bounceLight*(.52+base*.67)*(.93+salt*.73);
-    vec4 cloud=sampleVolume(pigments,(p+n*1.72-origin)/span);
+    vec4 cloud=vec4(0.);
+#ifdef WORLDS_MOBILE
+    // Red stores clearance in one-metre cells. Allow for the 1.08 m
+    // between taps and both interpolation footprints before skipping dye.
+    if(field.r*255.<3.5)
+#endif
+        cloud=sampleVolume(pigments,(p+n*1.72-origin)/span);
     body+=cloud.rgb*cloud.a*(.092+.341*base);
     if(kind==31u) body+=cloud.rgb*cloud.a*(.43+.58*salt);
     float glint=pow(reflected,19.)*light;
