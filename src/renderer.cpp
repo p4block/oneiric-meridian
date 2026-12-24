@@ -284,15 +284,21 @@ struct Renderer::State {
         resolution.reset(config.scale,config.targetHz,mobileGraphics && stereo ? .625f : 0.f);
     }
     VkExtent2D scaledExtent(float scale) const {
-        return {std::max(1u,uint32_t(std::round(extent.width*scale))),
-                std::max(1u,uint32_t(std::round(extent.height*scale)))};
+        auto side=[&](uint32_t n) {
+            uint32_t pixels=uint32_t(std::round(n*scale));
+            // A partial 2x2 fragment can sample the cleared border on Adreno.
+            if(adrenoDensity()) pixels&=~1u;
+            return std::max(1u,pixels);
+        };
+        return {side(extent.width),side(extent.height)};
     }
     bool adrenoDensity() const {
         return rate.format==VK_FORMAT_R8G8_UNORM && properties.vendorID==0x5143;
     }
     VkOffset2D viewportOrigin(VkExtent2D size) const {
         if(!adrenoDensity()) return {};
-        return {Foveation::inset(capacity.width,size.width),Foveation::inset(capacity.height,size.height)};
+        return {Foveation::inset(capacity.width,size.width,false),
+                Foveation::inset(capacity.height,size.height,true)};
     }
     void updateTargets();
     void uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cameras);
@@ -970,11 +976,13 @@ void Renderer::State::uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cam
     for(size_t i=0;i<maps.size();++i) {
         auto size=scaledExtent(std::min(allocatedScale,.5f+float(i)/32.f));
         auto origin=viewportOrigin(size);
+        bool oneBin=adrenoDensity() && Foveation::singleBin(capacity.width,size.width)
+                                    && Foveation::singleBin(capacity.height,size.height);
         vec2 offset=vec2(origin.x,origin.y)/vec2(size.width,size.height);
         vec2 tile=vec2(rate.tile.width,rate.tile.height)/vec2(size.width,size.height);
         auto dst=static_cast<uint8_t*>(src.mapped)+i*stride;
         for(uint32_t y=0;y<mapSize.height;++y) for(uint32_t x=0;x<mapSize.width;++x) {
-            uint8_t mask=pattern.rate((vec2(x,y)+.5f)*tile-offset,tile*.5f);
+            uint8_t mask=pattern.rate((vec2(x,y)+.5f)*tile-offset,tile*.5f,oneBin);
             if(density) {
                 // Adreno 650 groups density texels into large tiles. The
                 // intermediate ring would keep most tiles at full rate.
@@ -1146,7 +1154,8 @@ void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nu
     info.framebuffer=target.framebuffers[map];
     // On Adreno 650 a nonzero FDM render area origin leaves stale strips
     // in the first tiles. Clear from (0,0) but draw only the active scene.
-    info.renderArea.extent={size.width+uint32_t(origin.x),size.height+uint32_t(origin.y)};
+    info.renderArea.extent={Foveation::renderExtent(size.width,origin.x),
+                            Foveation::renderExtent(size.height,origin.y)};
     info.clearValueCount=depth ? 2 : 1;
     info.pClearValues=clear;
     vkCmdBeginRenderPass(cmd,&info,VK_SUBPASS_CONTENTS_INLINE);

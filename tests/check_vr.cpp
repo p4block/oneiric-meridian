@@ -60,11 +60,12 @@ void projection() {
     }
 }
 void foveation() {
-    require(Foveation::inset(1504,752)==192,"Half-scale fovea crosses Adreno tiles");
     for(uint32_t side:{751u,1503u,1504u,1536u,2048u}) {
-        for(uint32_t active=side/2;active<=side;++active) {
-            int offset=Foveation::inset(side,active);
-            require(offset>=0 && offset%16==0 && active+offset<=side,"Viewport exceeds backing image");
+        for(uint32_t active=side/2;active<=side;++active) for(bool vertical:{false,true}) {
+            int offset=Foveation::inset(side,active,vertical);
+            uint32_t end=Foveation::renderExtent(active,offset);
+            require(offset>=0 && offset%2==0 && active+offset<=end && end<=side,"Viewport exceeds backing image");
+            if(offset) require(end%16==0,"Unaligned Adreno resolve");
         }
     }
     Pilot pilot;
@@ -84,11 +85,14 @@ void foveation() {
             vec2 dir(cosf(tau*i/32),sinf(tau*i/32));
             auto uv=center+.42f*dir/map.lenses[e].span;
             require(map.rate(uv,vec2(0))==0,"Coarse fragments inside the protected angle");
-            for(uint32_t size=752;size<=1504;size+=47) {
+            for(uint32_t step=16;step<=32;++step) {
+                uint32_t size=(47*step)&~1u;
+                bool one=Foveation::singleBin(1504,size);
+                auto edge=center+(one ? .364f : .42f)*dir/map.lenses[e].span;
                 vec2 tile=vec2(16.f/size);
-                vec2 offset=vec2(float(Foveation::inset(1504,size))/size);
-                vec2 midpoint=(glm::floor((uv+offset)/tile)+.5f)*tile-offset;
-                require(map.rate(midpoint,tile*.5f)==0,"Adaptive scale moved the fovea");
+                vec2 offset=vec2(Foveation::inset(1504,size,false),Foveation::inset(1504,size,true))/float(size);
+                vec2 midpoint=(glm::floor((edge+offset)/tile)+.5f)*tile-offset;
+                require(map.rate(midpoint,tile*.5f,one)==0,"Adaptive scale moved the fovea");
             }
         }
     }
@@ -103,6 +107,21 @@ void foveation() {
     require(symmetric.rate({.8f,.5f},{0,0})==4,"Wrong horizontal shading rate");
     require(symmetric.rate({.5f,.8f},{0,0})==1,"Wrong vertical shading rate");
     require(symmetric.rate({.03f,.03f},{0,0})==5,"Corners must be coarse");
+    // At the PICO 4's symmetric 95-degree FOV, a single 384 x 368
+    // hardware bin must contain every full-density map texel.
+    for(auto& c:eyes) c.halfTangents=vec2(tanf(glm::radians(47.5f)));
+    Foveation pico(eyes,1.f);
+    for(uint32_t step=16;step<=23;++step) {
+        uint32_t size=(47*step)&~1u;
+        vec2 origin(Foveation::inset(1504,size,false),Foveation::inset(1504,size,true));
+        require(Foveation::singleBin(1504,size),"Lost PICO tile alignment");
+        require(glm::length(origin+.5f*size-vec2(576,552))<1.5f,"Misplaced PICO fovea");
+        for(int y=0;y<1504;y+=16) for(int x=0;x<1504;x+=16) {
+            vec2 uv=(vec2(x+8,y+8)-origin)/float(size);
+            if(pico.rate(uv,vec2(8.f/size),true)==0)
+                require(x>=384 && x<768 && y>=368 && y<736,"Full-density region escaped PICO tile");
+        }
+    }
     for(uint8_t mask:{0,1,4,5}) {
         auto [x,y]=Foveation::density(mask);
         auto valid=[](int value,bool coarse) {
