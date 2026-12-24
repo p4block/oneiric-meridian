@@ -3,11 +3,14 @@
 #include "interface.hpp"
 #include "stereo_display.hpp"
 
+#ifndef __ANDROID__
 #include <png.h>
+#endif
 #include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -18,6 +21,13 @@
 namespace {
 using namespace worlds;
 namespace fs=std::filesystem;
+#ifdef __ANDROID__
+constexpr auto imageExtension="pam";
+constexpr bool hasUI=false; // Android text rendering needs the activity's JVM.
+#else
+constexpr auto imageExtension="png";
+constexpr bool hasUI=true;
+#endif
 void check(VkResult r) {
     if(r!=VK_SUCCESS) throw std::runtime_error(std::format("Offscreen display Vulkan error {}",int(r)));
 }
@@ -137,16 +147,26 @@ struct Offscreen : StereoDisplay {
         submit();
         void* data{};
         check(vkMapMemory(device,mem,0,VK_WHOLE_SIZE,0,&data));
+#ifdef __ANDROID__
+        // The NDK has no libpng. PAM stores the RGBA bytes losslessly.
+        std::ofstream out(file,std::ios::binary);
+        out<<"P7\nWIDTH "<<extent.width<<"\nHEIGHT "<<extent.height
+           <<"\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+        out.write(static_cast<const char*>(data),info.size);
+        out.close();
+        bool ok=out.good();
+#else
         png_image png{};
         png.version=PNG_IMAGE_VERSION;
         png.width=extent.width;
         png.height=extent.height;
         png.format=PNG_FORMAT_RGBA;
         bool ok=png_image_write_to_file(&png,file.c_str(),false,data,0,nullptr);
+#endif
         vkUnmapMemory(device,mem);
         vkDestroyBuffer(device,buffer,nullptr);
         vkFreeMemory(device,mem,nullptr);
-        if(!ok) throw std::runtime_error(png.message);
+        if(!ok) throw std::runtime_error("Cannot write "+file.string());
     }
     void close() noexcept override {
         if(!device) return;
@@ -187,14 +207,21 @@ int main(int argc,char** argv) try {
         if(arg=="--help") {
             std::cout<<"bench_stereo --csv FILE [--frames N] [--world ID] [--view N] [--size SIDE]\n"
                      <<"  [--scale 0.5..1] [--multiview] [--foveated] "<<(mobileGraphics ? "[--gsr] " : "")
-                     <<"[--validate]\n  [--stats] [--motion] [--vary-scale] [--capture DIR]\n";
+                     <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--motion] [--vary-scale] [--capture DIR]\n";
             return 0;
         }
         if(arg=="--world") worldId=next();
         else if(arg=="--view") number(view,1,5);
         else if(arg=="--frames") number(count,1,1000000);
         else if(arg=="--size") number(size,64,4096);
-        else if(arg=="--scale") number(settings.scale,.5f,1.f);
+        else if(arg=="--scale") {
+            // NDK r28 does not implement floating-point from_chars.
+            auto text=next();
+            char* end=nullptr;
+            settings.scale=std::strtof(text.data(),&end);
+            if(end!=text.data()+text.size() || !(settings.scale>=.5f && settings.scale<=1.f))
+                throw std::invalid_argument("Invalid value for --scale");
+        }
         else if(arg=="--capture") capture=next();
         else if(arg=="--csv") csv=next();
         else if(arg=="--validate") settings.validation=true;
@@ -203,7 +230,7 @@ int main(int argc,char** argv) try {
         else if(arg=="--gsr" && mobileGraphics) settings.gsr=true;
         else if(arg=="--vary-scale") vary=true;
         else if(arg=="--motion") motion=true;
-        else if(arg=="--stats") stats=true;
+        else if(arg=="--stats" && hasUI) stats=true;
         else throw std::invalid_argument("Unknown option "+std::string(arg));
     }
     if(csv.empty()) throw std::invalid_argument("Specify --csv FILE.");
@@ -294,7 +321,7 @@ int main(int argc,char** argv) try {
                 percentile(finish,.5),percentile(total,.5),percentile(total,.95),wall);
             out.flush();
             if(!capture.empty()) for(int eye=0;eye<2;++eye)
-                display.capture(display.images[eye][indices[eye]],capture/std::format("{}-{}-{}.png",spec.id,vi+1,eye));
+                display.capture(display.images[eye][indices[eye]],capture/std::format("{}-{}-{}.{}",spec.id,vi+1,eye,imageExtension));
         }
         std::cout<<spec.name<<" complete\n"<<std::flush;
     }

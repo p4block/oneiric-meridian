@@ -77,6 +77,20 @@ For a repeatable comparison, keep the same viewpoint and head pose, disable adap
 
 The startup log shows the supported rendering path, eye buffer recommendations and limits, and refresh rates when available. `GPU pair` breaks down geometry, atmosphere and final processing in milliseconds. A frame-limited run reports the median and 95th percentile GPU time for up to 8192 pairs after a 32-frame warmup. See [stereo rendering and benchmarks](../docs/stereo.md) for the PC test.
 
+## Benchmark over USB with the display asleep
+
+After the first build, quit the game, leave USB debugging connected and run
+
+```sh
+./android/bench.sh --csv captures/uniform.csv --scale .5 --gsr
+./android/bench.sh --csv captures/foveated.csv --scale .5 --gsr --foveated
+./android/bench.sh --csv captures/both.csv --scale .5 --gsr --foveated --multiview
+```
+
+The script builds a separate ARM64 executable, runs it in a temporary directory on the headset, pulls the results to the PC and removes the temporary files. It leaves the installed APK alone. Each run uses the real Vulkan renderer with repeatable eye poses and scene animation across all 25 viewpoints. Flags are opt-in. The output defaults to 1504 × 1504 per eye. GPU time covers both eyes, excluding the OpenXR compositor, tracking, UI and frame pacing. Use the in-app test above to check actual frame delivery.
+
+For a quick check, add `--world long-quiet --view 1 --frames 64`. Add `--capture captures/eyes` for a lossless RGBA PAM file per eye and view, taken after timing. Use `--motion` for a moving camera or `--vary-scale` to exercise resolution changes during warmup with full-size backing images.
+
 ## How it fits together
 
 - [Native entry point](main.cpp) keeps the Android activity looper responsive while a worker handles world generation and OpenXR frames.

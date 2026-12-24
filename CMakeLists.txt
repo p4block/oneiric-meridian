@@ -103,10 +103,14 @@ foreach(shader shadow.vert glow.frag flora.frag screen.vert finish.frag atmosphe
 endforeach()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders.inc" CONTENT "${shader_header}")
 include(CTest)
-if(BUILD_TESTING AND NOT ANDROID)
+if(BUILD_TESTING OR ANDROID)
+    # Also buildable as a standalone adb shell executable. It never ships
+    # in the APK and does not need an Activity or an OpenXR session.
     add_executable(bench_stereo EXCLUDE_FROM_ALL tests/bench_stereo.cpp)
     target_link_libraries(bench_stereo PRIVATE worlds_runtime)
     target_compile_options(bench_stereo PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+endif()
+if(BUILD_TESTING AND NOT ANDROID)
     add_executable(check_world tests/check_world.cpp)
     target_link_libraries(check_world PRIVATE landscape)
     add_test(NAME world COMMAND check_world)
