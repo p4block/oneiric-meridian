@@ -30,9 +30,18 @@ adb -d shell am start -a android.intent.action.MAIN -c android.intent.category.L
   -p io.github.p4block.oneiricmeridian
 ```
 
-Open **Oneiric Meridian** from the headset’s app library on subsequent runs. On the tested PICO 4 with PICO OS 5.13.7, look in **Third Party**. Some launchers call this **Unknown Sources**. The first launch generates the meadow and its textures. Press **Y** once to visit Afterimage.
+Open **Oneiric Meridian** from the headset’s app library. One APK contains the launcher icon and all five worlds. The first launch generates the meadow and its textures. Press **Y** once to visit Afterimage.
 
-Android resolves the name and PNG icon from the APK. The stock PICO launcher still showed the USB install without artwork in **Third Party**. PICO also offers a private [Test Channel](https://developer.picoxr.com/document/distribute/use-the-testing-channel/) for distribution through the App Library.
+On the tested PICO 4 with PICO OS 5.13.7, the library lists the game with regular Android apps. Both `LAUNCHER` and `org.khronos.openxr.intent.category.IMMERSIVE_HMD` open the same native VR activity. Adding `com.picovr.type=vr` moved USB installs to **Third Party** without artwork.
+
+If the game stays in **Third Party** after a successful update from 0.1.2 or earlier, PICO may have cached the previous category. Quit the game and reinstall the same signed APK once. Android’s [`-k` option](https://developer.android.com/tools/adb) keeps app data and cache during removal.
+
+```sh
+adb -d shell pm uninstall -k io.github.p4block.oneiricmeridian
+adb -d install -r build-android/oneiric-meridian-debug.apk
+```
+
+If you installed the old **Meridian** shortcut (`io.github.p4block.oneiricmeridian.shortcut`), you can remove it once **Oneiric Meridian** launches from the library.
 
 | PICO controller | Action |
 | --- | --- |
