@@ -578,7 +578,7 @@ OpenXR::Frame OpenXR::beginFrame() {
     return frame;
 }
 
-std::array<uint32_t,2> OpenXR::acquire([[maybe_unused]] vec3 locomotion) {
+std::array<uint32_t,2> OpenXR::acquire([[maybe_unused]] vec3 locomotion,[[maybe_unused]] bool flipMotionY) {
     std::array<uint32_t,2> indices{};
     XrSwapchainImageAcquireInfo request{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
     XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
@@ -594,6 +594,9 @@ std::array<uint32_t,2> OpenXR::acquire([[maybe_unused]] vec3 locomotion) {
 #ifdef __ANDROID__
         projections[eye].next=motion.active ? &synthesis[eye] : nullptr;
         if(motion.active) {
+            // Vulkan uses down-positive image motion here. Adapt just the
+            // compositor input for runtimes expecting up-positive vectors.
+            synthesis[eye].motionVectorScale.y=flipMotionY ? -1.f : 1.f;
             synthesis[eye].appSpaceDeltaPose.position={locomotion.x,locomotion.y,locomotion.z};
             auto& targets=motion.eyes[eye];
             get(synthesis[eye].motionVectorSubImage,targets.vectorIndex);

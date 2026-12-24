@@ -14,7 +14,7 @@ struct Options {
     int frames{},benchmark{};
     float startTime=3.f, volume=.67f, sensitivity=.084f, fov=65.f;
     bool fullscreen=true, mute{}, stats{}, guide{}, motion=true, architectural{},vr{},adaptiveVR=true;
-    bool halfRate{},foveateHalfRate{};
+    bool halfRate{},foveateHalfRate{},flipMotionY{};
 };
 class OpenXR;
 enum class AppState { Running, Paused, Quit, Destroyed };

@@ -25,26 +25,26 @@ class Stability {
     };
     Error center,outer;
     std::vector<float> last,current;
-    float lastYaw{};
+    float lastAngle{};
 
 public:
-    static float yaw(std::string_view mode,int frame,bool halfRate) {
+    static float rotation(std::string_view mode,int frame,bool halfRate) {
         // Compare equal head speeds. A 3 degree/s turn covers about half
         // a pixel per frame at 72 Hz, or a full pixel at 36 Hz.
         float ticks=float(frame)*(halfRate ? 2.f : 1.f);
-        if(mode=="turn") return .00072f*ticks;
+        if(mode=="turn" || mode=="pitch") return .00072f*ticks;
         if(mode=="sway") return .00072f*1.7f*std::sin(.4f*ticks);
         return 0.f;
     }
 
-    void add(const uint8_t* rgba,int n,const Camera& eye,float angle) {
+    void add(const uint8_t* rgba,int n,const Camera& eye,float angle,bool pitch) {
         current.resize(n*n);
         for(auto& luma:current) {
             luma=.2126f*rgba[0]+.7152f*rgba[1]+.0722f*rgba[2];
             rgba+=4;
         }
         if(!last.empty()) {
-            float c=std::cos(angle-lastYaw),s=std::sin(angle-lastYaw);
+            float c=std::cos(angle-lastAngle),s=std::sin(angle-lastAngle);
             float fx=.5f*n/eye.halfTangents.x,fy=.5f*n/eye.halfTangents.y;
             float cx=.5f*n*(1+eye.shiftX)-.5f,cy=.5f*n*(1+eye.shift)-.5f;
             auto limit=[](float degrees){ float t=std::tan(glm::radians(degrees)); return t*t; };
@@ -53,8 +53,11 @@ public:
                 float u=(x-cx)/fx,v=(y-cy)/fy;
                 float radius=u*u+v*v;
                 if(radius>d || (radius>a && radius<b)) continue;
-                float z=c-s*u;
-                float px=fx*(c*u+s)/z+cx,py=fy*v/z+cy;
+                // Image Y increases down. Looking up moves the old
+                // image down, so sample above this pixel for comparison.
+                float z=pitch ? c+s*v : c-s*u;
+                float px=fx*(pitch ? u : c*u+s)/z+cx;
+                float py=fy*(pitch ? c*v-s : v)/z+cy;
                 if(px<0 || py<0 || px>=n-1 || py>=n-1) continue;
                 int p=int(py)*n+int(px),i=y*n+x;
                 float f=px-int(px),g=py-int(py);
@@ -66,7 +69,7 @@ public:
             }
         }
         current.swap(last);
-        lastYaw=angle;
+        lastAngle=angle;
     }
 
     void write(std::ostream& out) const {

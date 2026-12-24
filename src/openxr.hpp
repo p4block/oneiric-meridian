@@ -42,7 +42,7 @@ public:
         bool focused{},render{},rebase{};
     };
     Frame beginFrame();
-    std::array<uint32_t,2> acquire(vec3 locomotion);
+    std::array<uint32_t,2> acquire(vec3 locomotion,bool flipMotionY);
     void endFrame(bool rendered);
 
 private:

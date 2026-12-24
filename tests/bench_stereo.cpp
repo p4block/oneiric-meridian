@@ -212,20 +212,27 @@ struct Offscreen : StereoDisplay {
 };
 
 // Check the compositor inputs on actual GPU images, outside the timed run.
-// The two eyes deliberately turn in different directions. Test a cut, an
-// unchanged pose with new jitter, then a known rotation and translation.
+// Check a cut, new jitter at rest, different turns for each eye with
+// translation, then pitch up and down about the eyes' own right axes.
 void checkSynthesis(Offscreen& display,Renderer& renderer,const std::array<Camera,2>& base) {
     int n=int(display.motion.extent.width);
     std::vector<float> depth(n*n);
     float worst=0;
     renderer.resetHistory();
-    for(unsigned i=0;i<3;++i) {
-        auto eyes=base;
+    auto previous=base;
+    for(unsigned i=0;i<5;++i) {
+        auto eyes=previous;
         if(i==2) for(int e=0;e<2;++e) {
             auto turn=glm::angleAxis(e ? .013f : -.011f,eyes[e].up);
             eyes[e].forward=turn*eyes[e].forward;
             eyes[e].right=turn*eyes[e].right;
             eyes[e].eye.z+=.02f;
+        }
+        float pitch=i==3 ? .017f : -.021f;
+        if(i>=3) for(auto& c:eyes) {
+            auto turn=glm::angleAxis(-pitch,c.right);
+            c.forward=turn*c.forward;
+            c.up=turn*c.up;
         }
         renderer.drawStereo(eyes,display.acquire(i),2.f);
         renderer.finish();
@@ -236,21 +243,31 @@ void checkSynthesis(Offscreen& display,Renderer& renderer,const std::array<Camer
             },StereoDisplay::Motion::depthFormat);
             display.read(aux.vectors[aux.vectorIndex],[&](const uint8_t* data) {
                 auto& c=eyes[e];
-                mat4 last=base[e].projection(1.f);
+                mat4 last=previous[e].projection(1.f);
                 for(int y=0;y<n;++y) for(int x=0;x<n;++x) {
                     int p=y*n+x;
                     auto packed=reinterpret_cast<const uint32_t*>(data)+2*p;
                     vec3 v(glm::unpackHalf2x16(packed[0]),glm::unpackHalf2x16(packed[1]).x);
                     float z=depth[p];
                     vec3 expected{};
-                    if(i==2) {
+                    if(i>=2) {
                         vec2 xy=(vec2(x,y)+.5f)*(2.f/n)-1.f;
                         vec2 t=(xy-vec2(c.shiftX,c.shift))*c.halfTangents;
-                        vec3 ray=c.forward+c.right*t.x-c.up*t.y;
                         float inv=(1-z)/.048f+z/48000.f;
-                        vec4 prev=last*vec4(ray,0.f)+(last*vec4(c.eye,1.f))*inv;
-                        if(prev.w>.001f)
-                            expected=vec3(xy-vec2(prev)/prev.w,(.048f*inv/(1.f-.048f/48000.f))*(1.f/prev.w-1.f));
+                        float scale=.048f*inv/(1.f-.048f/48000.f);
+                        if(i==2) {
+                            vec3 ray=c.forward+c.right*t.x-c.up*t.y;
+                            vec4 prev=last*vec4(ray,0.f)+(last*vec4(c.eye,1.f))*inv;
+                            if(prev.w>.001f) expected=vec3(xy-vec2(prev)/prev.w,scale*(1.f/prev.w-1.f));
+                        } else {
+                            // Independent of the renderer's projection
+                            // matrix. Positive pitch gives positive raw
+                            // Vulkan Y motion everywhere in the image.
+                            float cs=std::cos(pitch),sn=std::sin(pitch);
+                            float w=cs+t.y*sn;
+                            vec2 old=vec2(t.x,t.y*cs-sn)/w;
+                            expected=vec3((t-old)/c.halfTangents,scale*(1.f/w-1.f));
+                        }
                     }
                     float error=glm::length(expected-v);
                     if(!(z>=0 && z<=1 && std::isfinite(error))) worst=INFINITY;
@@ -258,6 +275,7 @@ void checkSynthesis(Offscreen& display,Renderer& renderer,const std::array<Camer
                 }
             },StereoDisplay::Motion::vectorFormat);
         }
+        previous=eyes;
     }
     if(!(worst<.0005f)) throw std::runtime_error(std::format("Incorrect synthesis vectors, NDC error {}",worst));
     std::cout<<std::format("Motion and depth checked | maximum NDC error {:.7f}\n",worst);
@@ -295,7 +313,7 @@ int main(int argc,char** argv) try {
             std::cout<<"bench_stereo --csv FILE [--frames N] [--world ID] [--view N] [--size SIDE]\n"
                      <<"  [--scale 0.5..1] [--multiview] [--foveated] "<<(mobileGraphics ? "[--gsr] [--synthesis] [--taau] " : "")
                      <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--pico4] [--motion] [--vary-scale] [--capture DIR]\n"
-                     <<"  [--stability still|turn|sway|scale] [--no-taa]\n";
+                     <<"  [--stability still|turn|pitch|sway|scale] [--no-taa]\n";
             return 0;
         }
         if(arg=="--world") worldId=next();
@@ -324,8 +342,8 @@ int main(int argc,char** argv) try {
         else if(arg=="--no-taa") settings.temporal=false;
         else if(arg=="--stability") {
             stability=next();
-            if(stability!="still" && stability!="turn" && stability!="sway" && stability!="scale")
-                throw std::invalid_argument("Use --stability still, turn, sway or scale.");
+            if(stability!="still" && stability!="turn" && stability!="pitch" && stability!="sway" && stability!="scale")
+                throw std::invalid_argument("Use --stability still, turn, pitch, sway or scale.");
         }
         else if(arg=="--stats" && hasUI) stats=true;
         else throw std::invalid_argument("Unknown option "+std::string(arg));
@@ -404,17 +422,19 @@ int main(int argc,char** argv) try {
                 rig.track(pilot,eyes);
                 const auto base=rig.cameras(pilot,eyes);
                 Stability scores[2];
+                bool pitch=stability=="pitch";
                 for(int i=-64;i<count;++i) {
                     if(stability=="scale") {
                         float step=settings.scale>.96875f ? -1.f/32 : 1.f/32;
                         r.resize(size,size,settings.scale+(i>=count/2 ? step : 0));
                     }
                     auto cameras=base;
-                    float angle=Stability::yaw(stability,i,synthesis);
+                    float angle=Stability::rotation(stability,i,synthesis);
                     for(auto& c:cameras) {
-                        auto turn=glm::angleAxis(angle,c.up);
+                        auto turn=pitch ? glm::angleAxis(-angle,c.right) : glm::angleAxis(angle,c.up);
                         c.forward=turn*c.forward;
                         c.right=turn*c.right;
+                        c.up=turn*c.up;
                     }
                     auto pair=display.acquire(unsigned(i+64));
                     r.drawStereo(cameras,pair,2.f); // freeze animation, keep temporal jitter
@@ -422,7 +442,7 @@ int main(int argc,char** argv) try {
                     r.finish();
                     for(int e=0;e<2;++e) {
                         VkImage image=display.images[e][pair[e]];
-                        display.read(image,[&](const uint8_t* data){ scores[e].add(data,size,base[e],angle); });
+                        display.read(image,[&](const uint8_t* data){ scores[e].add(data,size,base[e],angle,pitch); });
                         if(i==count-1 && !capture.empty())
                             display.capture(image,capture/std::format("{}-{}-{}.{}",spec.id,vi+1,e,imageExtension));
                     }

@@ -46,6 +46,7 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
     auto settings=renderer.settings();
     display.canSynthesize=headset.motion.available();
     display.canFoveate=mobileGraphics && settings.foveated;
+    display.flipMotionY=options.flipMotionY;
     std::array<bool,2> foveation{settings.foveated,settings.foveated && options.foveateHalfRate};
     display.multiview=settings.multiview;
     display.gsr=settings.gsr;
@@ -82,6 +83,7 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
         if(options.adaptiveVR && target>0) renderer.setTarget(target*1.17f);
         std::cout<<"VR | Display "<<rate.hz()<<" Hz | "<<(options.adaptiveVR ? "adaptive ceiling " : "fixed scale ")
                  <<settings.scale<<" | "<<(display.halfRate ? "frame synthesis requested" : "native cadence")
+                 <<(display.halfRate ? (display.flipMotionY ? " (Y -1)" : " (Y +1)") : "")
                  <<" | "<<(display.foveated ? "foveated" : "uniform")
                  <<(display.temporalUpscale ? " | TAAU" : "")<<"\n"<<std::flush;
         ui.invalidate();
@@ -149,6 +151,10 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
                 foveation[display.halfRate]=!display.foveated;
                 configure();
             }
+            if(cmd.view && display.halfRate) {
+                display.flipMotionY=!display.flipMotionY;
+                configure();
+            }
             bool held=frame.layout==ControllerLayout::Simple ? frame.controls.view && frame.controls.world :
                                                               frame.controls.slow>.8f && frame.controls.boost>.8f;
             if(frame.focused && held)
@@ -209,7 +215,7 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
         display.gpu=renderer.timings();
         auto overlay=ui.headset(world,worlds[current],display,now,quitProgress);
         auto cameras=rig.cameras(pilot,frame.views);
-        auto images=headset.acquire(locomotion);
+        auto images=headset.acquire(locomotion,display.flipMotionY);
         renderer.drawStereo(cameras,images,sceneTime,overlay,fade);
         headset.endFrame(true);
 

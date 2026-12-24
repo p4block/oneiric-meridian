@@ -169,6 +169,33 @@ void tracking() {
     rig.track(p,zenith);
     require(close(rig.cameras(p,zenith)[0].forward,{0,1,0}),"Vertical gaze");
 }
+void pitch() {
+    // Test a stationary landmark, starting from a nonzero heading and
+    // asymmetric eye frusta. Vulkan image coordinates increase downwards.
+    Pilot p;
+    p.eye={3,eyeHeight,8};
+    p.yaw=.87f;
+    vec3 center{.2f,1.66f,-2};
+    auto yaw=glm::angleAxis(.38f,vec3(0,1,0));
+    auto views=sample(center,yaw);
+    TrackingRig rig;
+    rig.track(p,views);
+    auto initial=rig.cameras(p,views);
+    for(float a:{.07f,-.21f,.54f,-.58f,0.f}) {
+        views=sample(center,yaw*glm::angleAxis(a,vec3(1,0,0)));
+        rig.track(p,views);
+        auto eyes=rig.cameras(p,views);
+        for(int i=0;i<2;++i) {
+            const auto& c=eyes[i];
+            require(close(c.eye,initial[i].eye),"Pitch translated an eye");
+            auto landmark=c.eye+initial[i].forward*10.f;
+            vec4 clip=c.projection(1.f)*vec4(landmark,1);
+            float expectedY=initial[i].shift+std::tan(a)/initial[i].halfTangents.y;
+            require(std::abs(clip.x/clip.w-initial[i].shiftX)<.0001f,"Pitch induced horizontal drift");
+            require(std::abs(clip.y/clip.w-expectedY)<.0001f,"Head pitch projected in the wrong direction");
+        }
+    }
+}
 void travel() {
     World floor;
     Pilot p;
@@ -298,6 +325,7 @@ int main() {
         projection();
         foveation();
         tracking();
+        pitch();
         travel();
         controls();
         budget();

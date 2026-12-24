@@ -251,11 +251,11 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
         art.label("ONEIRIC MERIDIAN   /   PAUSED",54,67,accent,24);
         art.text(spec.name,52,153,64,ivory,0,"serif",false,w-104);
         art.rect(54,200,w-108,2,muted,.38f);
-        bool profiles=d.canSynthesize || d.canFoveate;
+        int extra=int(d.canSynthesize)+int(d.canFoveate)+int(d.halfRate);
         auto row=[&](int i,std::string_view key,std::string_view result){
-            float y=profiles ? 253+i*44 : 263+i*52;
+            float y=extra ? 249+i*(400.f/(7+extra)) : 263+i*52;
             art.text(key,54,y,31,accent,0,"sans-serif",true);
-            art.text(result,451,y,32,ivory);
+            art.text(result,451,y,32,ivory,0,"sans-serif",false,w-505);
         };
         bool simple=d.layout==ControllerLayout::Simple;
         if(simple) {
@@ -280,6 +280,9 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
             if(d.canFoveate)
                 row(d.canSynthesize ? 9 : 8,"B while paused",d.foveated ? "Foveation on  /  use uniform shading" :
                                                                         "Uniform shading  /  try foveation");
+            if(d.halfRate)
+                row(9+int(d.canFoveate),"X while paused",d.flipMotionY ? "Pitch correction on  /  turn off" :
+                                                                        "Pitch correction off  /  turn on");
         }
         art.rect(54,680,w-108,2,muted,.38f);
         art.text(simple ? "Hold both select buttons here to quit" : "Hold both triggers here to quit",54,753,31,ivory);

@@ -21,7 +21,7 @@ while (( $# )); do
         --help)
             echo "android/bench.sh --csv FILE [--world ID] [--view N] [--frames N] [--size SIDE]"
             echo "  [--scale 0.5..1] [--pico4] [--gsr] [--foveated] [--multiview] [--motion] [--vary-scale] [--capture DIR]"
-            echo "  [--synthesis] [--taau] [--stability still|turn|sway|scale] [--no-taa]"
+            echo "  [--synthesis] [--taau] [--stability still|turn|pitch|sway|scale] [--no-taa]"
             exit 0 ;;
         *)
             [[ "$1" =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "Invalid benchmark argument" >&2; exit 1; }

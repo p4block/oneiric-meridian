@@ -50,6 +50,7 @@ Options launchOptions(jobject activity) {
     options.graphics.gsr=true;
     options.graphics.temporalUpscale=true;
     options.halfRate=true;
+    options.flipMotionY=true;
     if(!intent) return options;
     auto type=env->GetObjectClass(intent);
     auto getString=env->GetMethodID(type,"getStringExtra","(Ljava/lang/String;)Ljava/lang/String;");
@@ -72,6 +73,7 @@ Options launchOptions(jobject activity) {
     options.mute=env->CallBooleanMethod(intent,getBool,key("mute"),JNI_FALSE);
     options.adaptiveVR=env->CallBooleanMethod(intent,getBool,key("adaptive"),JNI_TRUE);
     options.halfRate=env->CallBooleanMethod(intent,getBool,key("halfRate"),options.halfRate);
+    options.flipMotionY=env->CallBooleanMethod(intent,getBool,key("flipMotionY"),options.flipMotionY);
     // On a normal launch, half rate starts uniform and full rate starts
     // foveated. An explicit benchmark override applies to either mode.
     options.foveateHalfRate=env->CallBooleanMethod(intent,getBool,key("foveated"),JNI_FALSE);

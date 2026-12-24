@@ -23,7 +23,7 @@ struct Display {
     ControllerLayout layout{};
     glm::ivec2 renderSize{};
     bool foveated{},multiview{},gsr{},temporalUpscale{};
-    bool canSynthesize{},halfRate{},canFoveate{};
+    bool canSynthesize{},halfRate{},canFoveate{},flipMotionY{};
     int displayHz{};
 };
 
