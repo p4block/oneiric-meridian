@@ -187,7 +187,7 @@ int main(int argc,char** argv) try {
     using namespace worlds;
     using Clock=std::chrono::steady_clock;
     int count=96,size=1504,view=0;
-    bool motion=false,stats=false,vary=false;
+    bool motion=false,stats=false,vary=false,pico4=false;
     fs::path capture,csv;
     std::string_view worldId;
     RenderSettings settings;
@@ -207,7 +207,7 @@ int main(int argc,char** argv) try {
         if(arg=="--help") {
             std::cout<<"bench_stereo --csv FILE [--frames N] [--world ID] [--view N] [--size SIDE]\n"
                      <<"  [--scale 0.5..1] [--multiview] [--foveated] "<<(mobileGraphics ? "[--gsr] " : "")
-                     <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--motion] [--vary-scale] [--capture DIR]\n";
+                     <<"[--validate]\n  "<<(hasUI ? "[--stats] " : "")<<"[--pico4] [--motion] [--vary-scale] [--capture DIR]\n";
             return 0;
         }
         if(arg=="--world") worldId=next();
@@ -229,6 +229,7 @@ int main(int argc,char** argv) try {
         else if(arg=="--multiview") settings.multiview=true;
         else if(arg=="--gsr" && mobileGraphics) settings.gsr=true;
         else if(arg=="--vary-scale") vary=true;
+        else if(arg=="--pico4") pico4=true;
         else if(arg=="--motion") motion=true;
         else if(arg=="--stats" && hasUI) stats=true;
         else throw std::invalid_argument("Unknown option "+std::string(arg));
@@ -237,7 +238,7 @@ int main(int argc,char** argv) try {
     if(csv.has_parent_path()) fs::create_directories(csv.parent_path());
     std::ofstream out(csv);
     out.exceptions(std::ios::badbit|std::ios::failbit);
-    out<<"profile,world,view,render_px,output_px,multiview,gsr,foveated,pairs,draws,record_ms,scene_ms,air_ms,finish_ms,gpu_ms,gpu_p95_ms,wall_ms\n";
+    out<<"profile,world,view,render_px,output_px,multiview,gsr,foveated,pairs,draws,record_ms,scene_ms,air_ms,finish_ms,gpu_ms,gpu_p95_ms,wall_ms,projection,motion,vary_scale\n";
     if(!capture.empty()) fs::create_directories(capture);
     Offscreen display;
     display.extent={uint32_t(size),uint32_t(size)};
@@ -262,8 +263,12 @@ int main(int argc,char** argv) try {
             TrackingRig rig;
             TrackedViews eyes{};
             for(int i=0;i<2;++i) {
-                eyes[i].position=vec3(i?.03425f:-.03425f,1.66f,0.f);
-                eyes[i].angles=glm::radians(i?vec4(-45,55,-50,50):vec4(-55,45,-50,50));
+                // Fixed reference IPD and frustum from a PICO 4 session.
+                // Keep the wider asymmetric projections as the default test.
+                float halfIPD=pico4 ? .0341f : .03425f;
+                eyes[i].position=vec3(i?halfIPD:-halfIPD,1.66f,0.f);
+                vec4 angles=i?vec4(-45,55,-50,50):vec4(-55,45,-50,50);
+                eyes[i].angles=glm::radians(pico4 ? vec4(-47.5,47.5,-47.5,47.5) : angles);
             }
             Interface ui;
             Display hud{};
@@ -314,11 +319,12 @@ int main(int argc,char** argv) try {
             }
             double wall=std::chrono::duration<double,std::milli>(Clock::now()-start).count()/count;
             r.finish();
-            out<<std::format("{},{},{},{},{},{},{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f}\n",
+            out<<std::format("{},{},{},{},{},{},{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{},{},{}\n",
                 mobileGraphics?"mobile":"desktop",spec.id,vi+1,r.renderSize().x,size,
                 int(r.settings().multiview),int(settings.gsr),int(r.settings().foveated),count,
                 percentile(draws,.5),percentile(record,.5),percentile(scene,.5),percentile(air,.5),
-                percentile(finish,.5),percentile(total,.5),percentile(total,.95),wall);
+                percentile(finish,.5),percentile(total,.5),percentile(total,.95),wall,
+                pico4?"pico4":"asymmetric",int(motion),int(vary));
             out.flush();
             if(!capture.empty()) for(int eye=0;eye<2;++eye)
                 display.capture(display.images[eye][indices[eye]],capture/std::format("{}-{}-{}.{}",spec.id,vi+1,eye,imageExtension));

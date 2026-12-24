@@ -192,6 +192,13 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
             first=sampleTime=lastFrame;
             std::cout<<std::format("VR | Eye separation {:.1f} mm\n",
                     1000*glm::length(frame.views[1].position-frame.views[0].position))<<std::flush;
+            if(options.frames) for(size_t e=0;e<2;++e) {
+                vec4 a=glm::degrees(frame.views[e].angles);
+                vec3 axis=glm::normalize(cameras[0].forward+cameras[1].forward);
+                float cant=glm::degrees(atan2f(dot(cameras[e].right,axis),dot(cameras[e].forward,axis)));
+                std::cout<<std::format("VR | Eye {} FOV (left right down up) {:.2f} {:.2f} {:.2f} {:.2f} degrees | cant {:.2f}\n",
+                                      e,a.x,a.y,a.z,a.w,cant)<<std::flush;
+            }
         } else ++counter;
         double span=std::chrono::duration<double>(lastFrame-sampleTime).count();
         if(span>=.5) {

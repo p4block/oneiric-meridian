@@ -20,7 +20,7 @@ while (( $# )); do
         --capture) capture=${2:?Missing local capture directory}; shift ;;
         --help)
             echo "android/bench.sh --csv FILE [--world ID] [--view N] [--frames N] [--size SIDE]"
-            echo "  [--scale 0.5..1] [--gsr] [--foveated] [--multiview] [--motion] [--vary-scale] [--capture DIR]"
+            echo "  [--scale 0.5..1] [--pico4] [--gsr] [--foveated] [--multiview] [--motion] [--vary-scale] [--capture DIR]"
             exit 0 ;;
         *)
             [[ "$1" =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "Invalid benchmark argument" >&2; exit 1; }
