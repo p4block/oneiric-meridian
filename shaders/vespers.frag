@@ -1,4 +1,9 @@
 #version 460
+#if defined(WORLDS_MULTIVIEW) && defined(WORLDS_MOBILE)
+// Avoid dynamically indexing the entire lighting block per fragment on
+// Adreno. Interpolate the actual position in the eye's tangent plane.
+#define SHARED_FRAME
+#endif
 #include "common.glsl"
 #include "ink.glsl"
 #include "vespers.glsl"
@@ -8,6 +13,9 @@ layout(location=1) in vec3 worldNorm;
 layout(location=2) in vec2 uv;
 layout(location=3) in vec3 tint;
 layout(location=4) flat in uint kind;
+#ifdef SHARED_FRAME
+layout(location=6) in vec3 viewOffset;
+#endif
 layout(location=0) out vec4 paint;
 layout(binding=4) uniform sampler2D strata;
 layout(binding=13) uniform sampler2D fissures;
@@ -207,9 +215,15 @@ void main(){
     vec3 geometric=cross(dFdx(p),dFdy(p));
 #ifdef WORLDS_MOBILE
     // Keep the depth for the storm pass, but don't shade hidden material.
+#ifdef SHARED_FRAME
+    float len=length(viewOffset);
+    float distanceInAir=aerialDistance(len,viewOffset.y/len);
+#else
     vec3 ray=viewRay((gl_FragCoord.xy-cam.viewportOrigin.xy)/cam.resolution.xy);
     float len=length(ray);
-    if(aerialDistance(len*(.048/max(gl_FragCoord.z,.000001)),ray.y/len)>veilEnd+6.) {
+    float distanceInAir=aerialDistance(len*(.048/max(gl_FragCoord.z,.000001)),ray.y/len);
+#endif
+    if(distanceInAir>veilEnd+6.) {
         paint=vec4(0.,0.,0.,1.);
         return;
     }

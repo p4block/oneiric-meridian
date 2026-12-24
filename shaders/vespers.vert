@@ -1,5 +1,6 @@
 #version 460
 #include "common.glsl"
+#define VESPERS_VERTEX
 #include "vespers.glsl"
 layout(location=0) in vec3 pos;
 layout(location=1) in vec4 normal;
@@ -29,5 +30,5 @@ void main(){
         float t=paint.y*21.+time*.31;
         worldPos+=vec3(cos(a)*1.57,.96+1.23*sin(t),1.24*sin(a));
     }
-    gl_Position=project(curvedPosition(worldPos));
+    gl_Position=projectSurface(worldPos);
 }

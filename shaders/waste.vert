@@ -2,6 +2,7 @@
 #include "common.glsl"
 #include "land.glsl"
 #include "mesh_limits.h"
+#define VESPERS_VERTEX
 #include "vespers.glsl"
 layout(location=0) in vec3 grid;
 layout(location=0) out vec3 worldPos;
@@ -33,5 +34,5 @@ void main(){
     tint=vec3(1);
     uv=p;
     kind=silt;
-    gl_Position=project(curvedPosition(worldPos));
+    gl_Position=projectSurface(worldPos);
 }

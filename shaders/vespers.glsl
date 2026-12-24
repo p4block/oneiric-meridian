@@ -4,6 +4,21 @@ const uint menhir=53u, shale=54u, rush=55u, chaff=56u, cowl=57u, silt=58u;
 const vec3 coal=vec3(.034,.042,.034);
 const vec3 bone=vec3(.983,.952,.794);
 
+#ifdef VESPERS_VERTEX
+#if defined(WORLDS_MULTIVIEW) && defined(WORLDS_MOBILE)
+layout(location=5) flat out vec3 viewOrigin;
+layout(location=6) out vec3 viewOffset;
+#endif
+vec4 projectSurface(vec3 worldPos) {
+    vec3 local=curvedPosition(worldPos);
+#if defined(WORLDS_MULTIVIEW) && defined(WORLDS_MOBILE)
+    viewOrigin=eye;
+    viewOffset=local-eye;
+#endif
+    return project(local);
+}
+#endif
+
 // The veil replaces the surface completely at this range. Use the same
 // ray in the material and atmosphere passes, including curved terrain.
 const float veilEnd=463.;

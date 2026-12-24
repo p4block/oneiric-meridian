@@ -1,6 +1,6 @@
 #ifndef COMMON_GLSL
 #define COMMON_GLSL
-#ifdef WORLDS_MULTIVIEW
+#if defined(WORLDS_MULTIVIEW) && !defined(SHARED_FRAME)
 #extension GL_EXT_multiview : require
 #endif
 struct CameraData {
@@ -24,10 +24,12 @@ struct CameraData {
     vec4 panelRight,panelUp,panelForward;
 };
 layout(std140, set=0, binding=0) uniform Frame {
-#ifdef WORLDS_MULTIVIEW
+#if defined(WORLDS_MULTIVIEW) && !defined(SHARED_FRAME)
     CameraData cameras[2];
 #define cam cameras[gl_ViewIndex]
 #else
+    // Shared material data (sun, light matrix, cylinder) is identical in
+    // both records. A shared fragment shader gets its eye from the vertex.
     CameraData cam;
 #endif
 };
@@ -78,7 +80,12 @@ float sunVisibility(vec3 position,vec3 normal) {
     return textureLod(shade,st,0.);
 }
 
+#ifdef SHARED_FRAME
+layout(location=5) flat in vec3 viewOrigin;
+#define eye viewOrigin
+#else
 #define eye cam.eyeTime.xyz
+#endif
 #define time cam.eyeTime.w
 #define right cam.rightTanX.xyz
 #define up cam.upTanY.xyz
