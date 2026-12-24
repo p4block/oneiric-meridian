@@ -68,7 +68,7 @@ vec4 reconstructPowder(float dist,out float parallax) {
 #endif
 
 void main(){
-    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    ivec2 pixel=scenePixel();
     float raw=texelFetch(depthImage,pixel,0).x;
     vec3 base=texelFetch(scene,pixel,0).rgb;
     vec3 ray=viewRay(uv);

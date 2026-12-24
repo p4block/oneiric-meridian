@@ -287,7 +287,8 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
         if(dirty || now>=refreshAt) {
             std::string text=toast ? notice : std::format("{:.0f} fps     GPU {:.2f} ms     {:.0f}%     {:.1f} m/s",
                 d.fps,d.gpu.totalMs(),d.actualScale*100,d.speed);
-            int w=toast ? 848 : 952,h=toast ? 92 : 126;
+            bool modes=d.foveated || d.multiview || d.gsr;
+            int w=toast ? 848 : 952,h=toast ? 92 : modes ? 166 : 126;
             Painter art(overlay,w,h,1);
             overlay.x=(width-w)/2;
             overlay.y=height-h-32;
@@ -299,6 +300,13 @@ const Overlay* Interface::headset(const World& world,const WorldSpec& spec,const
                     d.renderSize.x,d.renderSize.y,d.width,d.height);
                 art.text(pixels,w*.5f,50,35,ivory,.5f,"sans-serif",true,w-60);
                 art.text(text,w*.5f,98,33,accent,.5f,"sans-serif",false,w-60);
+                if(modes) {
+                    auto mode=std::format("{}    /    {}    /    {}",
+                        d.foveated ? "Fixed foveation" : "Uniform",
+                        d.multiview ? "Multiview" : "Separate eyes",
+                        d.gsr && d.renderSize.x<d.width ? "GSR" : d.renderSize.x==d.width ? "1:1" : "Scaled");
+                    art.text(mode,w*.5f,140,28,ivory,.5f,"sans-serif",false,w-60);
+                }
             }
             refreshAt=toast ? expires : now+.33;
         }

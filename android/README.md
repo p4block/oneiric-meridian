@@ -47,9 +47,11 @@ Launch **Oneiric Meridian** from the headset’s app library on subsequent runs.
 
 Click the **left stick** to pause, click the **right stick** once, then click the **left stick** to resume. Repeat to hide the overlay. Clicking the right stick during play recenters your view.
 
-**Render** is the current scene resolution in pixels per eye. **Output** is the image size submitted to OpenXR per eye. For example, an output of 1504 × 1504 starts at 1316 × 1316 and can drop to 752 × 752 under sustained load. The percentage is the scale along each axis. GPU time covers both eyes together.
+**Render** is the current scene resolution in pixels per eye. **Output** is the image size submitted to OpenXR per eye. At 1504 × 1504 output, the scene now starts at 1504 × 1504 and can drop to 752 × 752 under sustained load. The percentage is the scale along each axis. GPU time covers both eyes together.
 
-The renderer preserves the runtime’s per-eye projections and caps the longest output axis at 1536 pixels. Adaptive resolution starts at 87.5% and follows GPU timestamps. The guide and overlay use the output resolution. In The Painted Quarter the powder clouds use a separate pass at up to 128 × 128 per eye. The renderer checks the cloud depth against the scene to keep nearby buildings and railings sharp.
+**Fixed foveation** keeps full shading density near the center at the current scene scale. **Uniform** means the driver is shading the entire view at the same rate. **GSR** appears when Snapdragon Game Super Resolution is enlarging the scene. **1:1** means the scene already matches the output. The guide and stats always draw at output resolution.
+
+The renderer preserves the runtime’s per-eye projections and caps the longest output axis at 1536 pixels. In The Painted Quarter the powder clouds use a separate pass at up to 128 × 128 per eye. The renderer checks cloud depth against the scene to keep nearby buildings and railings sharp.
 
 ## Test a particular scene
 
@@ -62,7 +64,18 @@ adb -d shell am start -n io.github.p4block.oneiricmeridian/android.app.NativeAct
 adb -d logcat -s OneiricMeridian OpenXR-Loader AndroidRuntime
 ```
 
-The `scale` extra sets the maximum scale for that launch. The `GPU pair` log line breaks down the time spent drawing the scene, atmosphere and final image in milliseconds. See the [field guide](../docs/field-guide.md) for all launch IDs and viewpoints.
+The `scale` extra sets the maximum scale for that launch. See the [field guide](../docs/field-guide.md) for launch IDs and viewpoints. The following switches are independent.
+
+| Intent extra | Default | Effect |
+| --- | --- | --- |
+| `--ez foveated true` | On | Request hardware foveation for scene and atmosphere |
+| `--ez gsr true` | On | Use [Snapdragon GSR 1](../licenses/sgsr.txt) below 100% scale |
+| `--ez multiview true` | Off | Render stereo geometry in one Vulkan pass |
+| `--ez adaptive false` | Adaptive on | Hold the requested scale for a timing comparison |
+
+For a repeatable comparison, keep the same viewpoint and head pose, disable adaptive resolution and change one switch at a time. Let each run exit before starting the next. To reproduce the previous rendering settings, use `--ef scale 0.875 --ez foveated false --ez gsr false --ez multiview false`.
+
+The startup log shows the supported rendering path, eye buffer recommendations and limits, and refresh rates when available. `GPU pair` breaks down geometry, atmosphere and final processing in milliseconds. A frame-limited run reports the median and 95th percentile GPU time for up to 8192 pairs after a 32-frame warmup. See [stereo rendering and benchmarks](../docs/stereo.md) for the PC test.
 
 ## How it fits together
 

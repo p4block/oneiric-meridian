@@ -13,7 +13,7 @@ struct Options {
     std::optional<std::array<float,5>> camera;
     int frames{},benchmark{};
     float startTime=3.f, volume=.67f, sensitivity=.084f, fov=65.f;
-    bool fullscreen=true, mute{}, stats{}, guide{}, motion=true, architectural{},vr{};
+    bool fullscreen=true, mute{}, stats{}, guide{}, motion=true, architectural{},vr{},adaptiveVR=true;
 };
 class OpenXR;
 enum class AppState { Running, Paused, Quit, Destroyed };

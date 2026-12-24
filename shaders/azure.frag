@@ -106,7 +106,7 @@ float outline(ivec2 pixel,float depth,float tag,vec3 pos,float coast){
 }
 
 void main(){
-    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    ivec2 pixel=scenePixel();
     float raw=texelFetch(depthImage,pixel,0).x;
     vec3 ray=viewRay(uv);
     vec3 d=normalize(ray);

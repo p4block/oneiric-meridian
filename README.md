@@ -100,6 +100,8 @@ Use `--guide` to open the controls on launch. After a system menu, let the stick
 
 `--stats` shows frame rate, combined GPU time for both eyes, scene scale, speed and the render and output dimensions per eye. `--scale 0.8` caps the internal scene resolution at 80% of the runtime's recommendation on each axis. The client can lower the scale under sustained GPU load and restore it when there is headroom. The final image and guide always use the full headset render target. Omit desktop flags such as `--target-fps`, `--size` and `--fov` in VR.
 
+On this branch, try `--vr --foveated --stats` to concentrate shading near the center of the lenses. Add `--multiview` to submit geometry for both eyes together. These are independent options on PC. The renderer logs which features the GPU accepted. See [stereo rendering and benchmarks](docs/stereo.md) for the offscreen test and Android defaults.
+
 If the wrong runtime starts, set `XR_RUNTIME_JSON` just for the command. Typical paths on Arch Linux are
 
 ```sh

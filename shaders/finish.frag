@@ -10,6 +10,9 @@ vec3 at(vec2 pixel) {
     return textureLod(resolved,st,0.).rgb;
 }
 
+#ifdef WORLDS_MOBILE
+#include "sgsr.glsl"
+#else
 // Combine the two central taps of a cubic reconstruction in the sampler.
 // Omit the four low-weight corners and renormalise the remaining five taps.
 vec3 upscale(vec2 pixel) {
@@ -28,15 +31,19 @@ vec3 upscale(vec2 pixel) {
     c+=at(vec2(center.x,base.y+2.))*(w.x*w3.y);
     return c/(w.x+w.y-w.x*w.y);
 }
+#endif
 void main() {
     vec2 pixel=uv*cam.resolution.xy;
     bool stereo=cam.uiEffects.w>0.;
 #ifdef WORLDS_MOBILE
-    // One bilinear read at output resolution. Bias the fractional position
-    // toward texel centers to recover some edge contrast after the resolve.
-    vec2 grid=pixel-.5;
-    vec2 f=fract(grid);
-    vec3 c=at(floor(grid)+.5+mix(f,f*f*(3.-2.*f),.42));
+    vec3 c;
+    if(cam.options.z>0. && cam.resolution.x<cam.resolution.z) {
+        c=sgsr(pixel);
+    } else {
+        vec2 grid=pixel-.5;
+        vec2 f=fract(grid);
+        c=at(floor(grid)+.5+mix(f,f*f*(3.-2.*f),.42));
+    }
 #else
     vec4 brush=vec4(0),tooth=vec4(0);
     if(cam.sun.w==3.) {

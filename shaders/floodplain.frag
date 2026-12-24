@@ -123,7 +123,7 @@ vec3 flood(vec3 d,vec3 p,float dist,vec3 base,float raw) {
 }
 
 void main(){
-    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    ivec2 pixel=scenePixel();
     float raw=texelFetch(depthImage,pixel,0).x;
     vec3 base=texelFetch(scene,pixel,0).rgb;
     vec3 ray=viewRay(uv);

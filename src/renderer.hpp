@@ -17,10 +17,15 @@ struct RenderSettings {
     bool temporal=true;
     bool validation=false;
     bool uncapped=false;
+    bool gsr=false;
+    bool multiview=false;
+    bool foveated=false;
 };
 
 struct Timings {
     double sceneMs{}, airMs{}, finishMs{};
+    double recordMs{};
+    uint32_t sceneDraws{};
     double totalMs() const { return sceneMs+airMs+finishMs; }
 };
 class Renderer {

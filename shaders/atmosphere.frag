@@ -83,7 +83,7 @@ vec3 fog(vec3 surface,vec3 position,vec3 d,float distanceToSurface) {
     return color;
 }
 void main(){
-    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    ivec2 pixel=scenePixel();
     float raw=texelFetch(depthImage,pixel,0).x;
     vec3 ray=viewRay(uv);
     vec3 d=normalize(ray);

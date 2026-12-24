@@ -45,7 +45,9 @@ Options launchOptions(jobject activity) {
     Options options;
     options.vr=true;
     options.motion=false;
-    options.graphics.scale=.875f;
+    options.graphics.scale=1.f;
+    options.graphics.foveated=true;
+    options.graphics.gsr=true;
     if(!intent) return options;
     auto type=env->GetObjectClass(intent);
     auto getString=env->GetMethodID(type,"getStringExtra","(Ljava/lang/String;)Ljava/lang/String;");
@@ -66,6 +68,10 @@ Options launchOptions(jobject activity) {
     options.stats=env->CallBooleanMethod(intent,getBool,key("stats"),JNI_FALSE);
     options.guide=env->CallBooleanMethod(intent,getBool,key("guide"),JNI_FALSE);
     options.mute=env->CallBooleanMethod(intent,getBool,key("mute"),JNI_FALSE);
+    options.adaptiveVR=env->CallBooleanMethod(intent,getBool,key("adaptive"),JNI_TRUE);
+    options.graphics.foveated=env->CallBooleanMethod(intent,getBool,key("foveated"),options.graphics.foveated);
+    options.graphics.gsr=env->CallBooleanMethod(intent,getBool,key("gsr"),options.graphics.gsr);
+    options.graphics.multiview=env->CallBooleanMethod(intent,getBool,key("multiview"),options.graphics.multiview);
     auto scale=env->CallFloatMethod(intent,getFloat,key("scale"),options.graphics.scale);
     if(std::isfinite(scale)) options.graphics.scale=std::clamp(scale,.5f,1.f);
     checkJava();

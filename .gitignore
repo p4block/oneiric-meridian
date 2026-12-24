@@ -20,6 +20,10 @@ build.ninja
 /worlds
 /check_world
 /check_vr
+/bench_stereo
+/shaders.inc
+*.vert.inc.d
+*.frag.inc.d
 *.o
 *.a
 *.so

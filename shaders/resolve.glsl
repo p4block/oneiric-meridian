@@ -1,3 +1,9 @@
+// A coarse fragment can straddle the last column of an odd-sized
+// viewport. Keep depth and material reads inside the active scene.
+ivec2 scenePixel() {
+    return min(ivec2(gl_FragCoord.xy),ivec2(cam.resolution.xy)-1);
+}
+
 // The environments share the temporal history format and reprojection.
 vec4 resolveFrame(vec3 color,vec3 pos,vec2 uv) {
     float depth=log2(max(.01,dot(pos-eye,forward)));

@@ -4,6 +4,8 @@
 #include <glm/gtc/packing.hpp>
 #include "interface.hpp"
 #include "resolution.hpp"
+#include "foveation.hpp"
+#include "shading_rate.hpp"
 #include "stereo_display.hpp"
 
 #include <vulkan/vulkan.h>
@@ -16,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -30,92 +33,13 @@
 namespace worlds {
 namespace {
 namespace spv {
-constexpr uint32_t shadowVS[] =
-#include "shadow.vert.inc"
-;
-constexpr uint32_t solidVS[] =
-#include "solid.vert.inc"
-;
-constexpr uint32_t solidFS[] =
-#include "solid.frag.inc"
-;
-constexpr uint32_t groundVS[] =
-#include "ground.vert.inc"
-;
-constexpr uint32_t groundFS[] =
-#include "ground.frag.inc"
-;
-constexpr uint32_t floraVS[] =
-#include "flora.vert.inc"
-;
-constexpr uint32_t floraFS[] =
-#include "flora.frag.inc"
-;
-constexpr uint32_t glowVS[] =
-#include "glow.vert.inc"
-;
-constexpr uint32_t glowFS[] =
-#include "glow.frag.inc"
-;
-constexpr uint32_t screenVS[] =
-#include "screen.vert.inc"
-;
-constexpr uint32_t atmosphereFS[] =
-#include "atmosphere.frag.inc"
-;
-constexpr uint32_t afterimageVS[] =
-#include "afterimage.vert.inc"
-;
-constexpr uint32_t afterimageFS[] =
-#include "afterimage.frag.inc"
-;
-constexpr uint32_t floodplainFS[] =
-#include "floodplain.frag.inc"
-;
-constexpr uint32_t festivalVS[] =
-#include "festival.vert.inc"
-;
-constexpr uint32_t festivalFS[] =
-#include "festival.frag.inc"
-;
-constexpr uint32_t powderFS[] =
-#include "powder.frag.inc"
-;
-#ifdef WORLDS_MOBILE
-constexpr uint32_t pigmentFS[] =
-#include "pigment.frag.inc"
-;
-#endif
-constexpr uint32_t meridianVS[] =
-#include "meridian.vert.inc"
-;
-constexpr uint32_t meridianFS[] =
-#include "meridian.frag.inc"
-;
-constexpr uint32_t azureFS[] =
-#include "azure.frag.inc"
-;
-constexpr uint32_t vespersVS[] =
-#include "vespers.vert.inc"
-;
-constexpr uint32_t vespersFS[] =
-#include "vespers.frag.inc"
-;
-constexpr uint32_t wasteVS[] =
-#include "waste.vert.inc"
-;
-constexpr uint32_t tempestFS[] =
-#include "tempest.frag.inc"
-;
-constexpr uint32_t finishFS[] =
-#include "finish.frag.inc"
-;
+#include "shaders.inc"
 }
 
 constexpr VkFormat sceneFormat=VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat historyFormat=VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat depthFormat=VK_FORMAT_D32_SFLOAT;
-constexpr uint32_t framesPerEye=2;
+constexpr uint32_t framesInFlight=2;
 constexpr uint32_t samplerCount=mobileGraphics ? 14 : 13;
 constexpr uint32_t shadowSize=mobileGraphics ? 1536 : 4096;
 
@@ -139,14 +63,16 @@ struct Buffer {
 struct Image {
     VkImage handle{};
     VkImageView view{};
+    std::array<VkImageView,2> eyeViews{}; // single-layer samplers for multiview targets
     VkRenderPass pass{}; // shared by all targets with the same attachments
-    VkFramebuffer framebuffer{};
+    std::vector<VkFramebuffer> framebuffers; // one per shading-rate map, otherwise one
     VkDeviceMemory memory{};
     VkImageAspectFlags aspect=VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageLayout layout=VK_IMAGE_LAYOUT_UNDEFINED;
     uint32_t levels=1,layers=1;
     void destroy(VkDevice device) {
-        vkDestroyFramebuffer(device,framebuffer,nullptr);
+        for(auto fb:framebuffers) vkDestroyFramebuffer(device,fb,nullptr);
+        for(auto eye:eyeViews) vkDestroyImageView(device,eye,nullptr);
         vkDestroyImageView(device,view,nullptr);
         if(memory) {
             vkDestroyImage(device,handle,nullptr);
@@ -170,6 +96,11 @@ Sync syncFor(VkImageLayout layout) {
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
         return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
                 VK_ACCESS_SHADER_READ_BIT};
+    case VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT:
+        return {VK_PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT_EXT|VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_FRAGMENT_DENSITY_MAP_READ_BIT_EXT|VK_ACCESS_HOST_READ_BIT};
+    case VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR:
+        return {VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR,VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR};
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
         return {VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT};
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
@@ -212,18 +143,23 @@ struct FrameUniforms {
 };
 static_assert(sizeof(FrameUniforms)==592);
 
-struct Frame {
-    VkCommandBuffer cmd{};
-    VkFence ready{};
-    VkSemaphore acquired{};
+struct Eye {
     VkDescriptorSet set{};
-    VkQueryPool timestamps{};
-    bool timingReady{};
     Buffer uniform;
     Image ui,history;
     Buffer uiStaging;
     uint64_t uiSerial{};
     int uiWidth=1,uiHeight=1;
+};
+struct Frame {
+    VkCommandBuffer cmd{};
+    VkFence ready{};
+    VkSemaphore acquired{};
+    VkQueryPool timestamps{};
+    bool timingReady{};
+    double recordMs{};
+    uint32_t sceneDraws{};
+    std::array<Eye,2> eyes;
 };
 struct Grid {
     std::vector<vec3> vertices;
@@ -289,7 +225,13 @@ struct Renderer::State {
     VkDescriptorSetLayout descriptorLayout{};
     VkDescriptorPool descriptors{};
     VkPipelineLayout pipelineLayout{};
-    struct Pass { VkFormat color; bool depth; VkRenderPass handle; };
+    struct Pass { VkFormat color; bool depth{},foveated{}; VkRenderPass handle{}; };
+    Pass scenePass() const { return {sceneFormat,true,config.foveated}; }
+    Pass airPass() const { return {historyFormat,false,config.foveated}; }
+    ShadingRate rate;
+    VkExtent2D mapSize{};
+    std::vector<Image> maps;
+    size_t mapIndex{};
     std::vector<Pass> passes;
     VkPipeline shadowPipeline{},solid{},ground{},waste{},flora{},glow{},atmosphere{},finishPass{};
     VkPipeline pigmentPass{};
@@ -303,7 +245,10 @@ struct Renderer::State {
     bool canCapture=true, hasAnisotropy{}, hasTimings{};
     bool dirty=true, historyValid=false, shadowsDirty=true;
     Timings timings;
-    std::vector<Frame> frames;
+    std::array<Frame,framesInFlight> frames{};
+    uint32_t eyeCount() const { return stereo ? 2 : 1; }
+    uint32_t uniformSize() const { return sizeof(FrameUniforms)*(config.multiview ? 2 : 1); }
+    uint64_t timestampMask{};
     std::vector<Image> outputs;
     std::vector<VkSemaphore> presented;
     Image shadowMap{},color{},depth{};
@@ -336,27 +281,30 @@ struct Renderer::State {
                 std::max(1u,uint32_t(std::round(extent.height*scale)))};
     }
     void updateTargets();
+    void uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cameras);
     void releaseTargets();
     void updateSets();
-    void updateOverlay(Frame& frame,const Overlay* overlay);
+    void updateOverlay(VkCommandBuffer cmd,Eye& frame,const Overlay* overlay);
     void buildPipelines();
-    VkRenderPass renderPass(VkFormat format,bool useDepth);
-    void framebuffer(Image& target,VkExtent2D size,VkFormat format,Image* z=nullptr);
+    VkRenderPass renderPass(Pass pass);
+    void framebuffer(Image& target,VkExtent2D size,Pass pass,Image* z=nullptr);
     VkPipeline pipeline(std::span<const uint32_t> vs,std::span<const uint32_t> fs,
-                        VkFormat format,bool useDepth,bool add,
+                        Pass pass,bool add=false,
                         std::span<const VkVertexInputAttributeDescription> attributes={},uint32_t stride=0);
     uint32_t memoryType(uint32_t available,VkMemoryPropertyFlags wanted);
     Buffer buffer(size_t size,VkBufferUsageFlags usage,bool host=false);
-    Image image(VkExtent3D size,VkFormat format,VkImageUsageFlags usage,uint32_t levels=1);
+    Image image(VkExtent3D size,VkFormat format,VkImageUsageFlags usage,uint32_t levels=1,bool layered=false);
     void view(Image& image,VkFormat format,VkImageViewType type);
     VkSampler sampler(bool tiled,bool point,bool aniso=false);
     Buffer stage(const void* data,size_t bytes);
     Buffer uploadBuffer(VkCommandBuffer cmd,const void* data,size_t bytes,VkBufferUsageFlags usage);
     Image texture(VkCommandBuffer cmd,const void* data,int w,int h,int d,VkFormat format,bool mip);
     void castShadows(VkCommandBuffer cmd);
-    void renderScene(VkCommandBuffer cmd,const Camera& camera);
-    bool draw(const Camera& camera,float time,const std::string& capture,const Overlay* overlay,bool pixels=false,
-              uint32_t eye=0,uint32_t index=0,const Camera* other=nullptr,float fade=0.f);
+    FrameUniforms uniforms(const Camera& camera,float time,const Overlay* overlay,
+                           uint32_t eye,const Camera* other,float fade);
+    uint32_t renderScene(VkCommandBuffer cmd,std::span<const Camera> cameras,VkDescriptorSet set);
+    bool draw(std::span<const Camera> cameras,float time,const std::string& capture,const Overlay* overlay,
+              bool pixels=false,std::array<uint32_t,2> indices={},float fade=0.f);
 };
 
 void Renderer::State::connect(){
@@ -411,7 +359,9 @@ void Renderer::State::connect(){
             if(score>best){
                 best=score; family=i; gpu=candidate; properties=p;
                 hasAnisotropy=features.samplerAnisotropy;
-                hasTimings=families[i].timestampValidBits>0;
+                uint32_t bits=families[i].timestampValidBits;
+                hasTimings=bits>0;
+                timestampMask=bits ? UINT64_MAX>>(64-bits) : 0;
             }
         }
     }
@@ -429,6 +379,24 @@ void Renderer::State::connect(){
     deviceInfo.queueCreateInfoCount=1;
     deviceInfo.pQueueCreateInfos=&q;
     deviceInfo.pEnabledFeatures=&features;
+    VkPhysicalDeviceMultiviewFeatures mv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+    if(stereo) {
+        VkPhysicalDeviceFeatures2 available{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&mv};
+        vkGetPhysicalDeviceFeatures2(gpu,&available);
+        config.multiview=config.multiview && mv.multiview;
+        const bool requested=config.foveated;
+        config.foveated=requested && rate.enable(instance,gpu,deviceInfo);
+        if(config.multiview) {
+            mv.multiviewGeometryShader=mv.multiviewTessellationShader=VK_FALSE;
+            mv.pNext=const_cast<void*>(deviceInfo.pNext);
+            deviceInfo.pNext=&mv;
+        }
+        std::cout<<"Stereo | Foveation "<<(!requested ? "off" : !config.foveated ? "unavailable" :
+                    rate.format==VK_FORMAT_R8G8_UNORM ? "EXT density map" : "KHR shading rate")
+                 <<" | Multiview "<<(!mv.multiview ? "unavailable" : config.multiview ? "on" : "off")
+                 <<" | GSR "<<(mobileGraphics && config.gsr ? "on" : "off")<<"\n";
+        if(config.foveated) std::cout<<"Stereo | Shading tiles "<<rate.tile.width<<"x"<<rate.tile.height<<"\n";
+    } else config.multiview=config.foveated=false;
     const char* swapExtension=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     if(window) {
         deviceInfo.enabledExtensionCount=1;
@@ -475,9 +443,10 @@ void Renderer::State::view(Image& img,VkFormat format,VkImageViewType type){
     info.subresourceRange={img.aspect,0,img.levels,0,img.layers};
     VK_CHECK(vkCreateImageView(device,&info,nullptr,&img.view));
 }
-Image Renderer::State::image(VkExtent3D size,VkFormat format,VkImageUsageFlags usage,uint32_t levels){
+Image Renderer::State::image(VkExtent3D size,VkFormat format,VkImageUsageFlags usage,uint32_t levels,bool layered){
     Image img;
     img.levels=levels;
+    if(layered) img.layers=2;
     // Store volumes as independently filtered slices on the mobile GPU.
     if(mobileGraphics && size.depth>1) {
         img.layers=size.depth;
@@ -502,6 +471,14 @@ Image Renderer::State::image(VkExtent3D size,VkFormat format,VkImageUsageFlags u
     VK_CHECK(vkBindImageMemory(device,img.handle,img.memory,0));
     view(img,format,img.layers>1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY :
                     size.depth>1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D);
+    if(layered) for(uint32_t eye=0;eye<2;++eye) {
+        VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        info.image=img.handle;
+        info.format=format;
+        info.viewType=VK_IMAGE_VIEW_TYPE_2D;
+        info.subresourceRange={img.aspect,0,1,eye,1};
+        VK_CHECK(vkCreateImageView(device,&info,nullptr,&img.eyeViews[eye]));
+    }
     return img;
 }
 VkSampler Renderer::State::sampler(bool tile,bool point,bool aniso) {
@@ -535,8 +512,7 @@ void Renderer::State::setupFrames() {
     pl.setLayoutCount=1;
     pl.pSetLayouts=&descriptorLayout;
     VK_CHECK(vkCreatePipelineLayout(device,&pl,nullptr,&pipelineLayout));
-    const uint32_t frameCount=framesPerEye*(stereo ? 2 : 1);
-    frames.resize(frameCount);
+    const uint32_t frameCount=framesInFlight*eyeCount();
     VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,frameCount},
                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,frameCount*samplerCount}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -554,16 +530,20 @@ void Renderer::State::setupFrames() {
         VK_CHECK(vkCreateFence(device,&fence,nullptr,&frame.ready));
         VkSemaphoreCreateInfo sm{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VK_CHECK(vkCreateSemaphore(device,&sm,nullptr,&frame.acquired));
-        frame.uniform=buffer(sizeof(FrameUniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,true);
-        frame.ui=image({1,1,1},sceneFormat,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+
         VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         alloc.descriptorPool=descriptors;
         alloc.descriptorSetCount=1;
         alloc.pSetLayouts=&descriptorLayout;
-        VK_CHECK(vkAllocateDescriptorSets(device,&alloc,&frame.set));
+        for(uint32_t e=0;e<eyeCount();++e) {
+            auto& eye=frame.eyes[e];
+            eye.uniform=buffer(uniformSize(),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,true);
+            eye.ui=image({1,1,1},sceneFormat,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+            VK_CHECK(vkAllocateDescriptorSets(device,&alloc,&eye.set));
+        }
         if(hasTimings) {
             VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-            qp.queryCount=4;
+            qp.queryCount=1+3*eyeCount();
             qp.queryType=VK_QUERY_TYPE_TIMESTAMP;
             VK_CHECK(vkCreateQueryPool(device,&qp,nullptr,&frame.timestamps));
         }
@@ -641,7 +621,7 @@ void Renderer::State::upload() {
         shadowExtent={width,shadowSize};
         shadowMap=image({width,shadowSize,1},depthFormat,
                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-        framebuffer(shadowMap,shadowExtent,VK_FORMAT_UNDEFINED);
+        framebuffer(shadowMap,shadowExtent,{VK_FORMAT_UNDEFINED,true});
     }
     auto seed=world->seed;
     std::future<Texels> patina;
@@ -719,13 +699,15 @@ void Renderer::State::updateSets() {
         powderSize=scaledExtent(std::min(1.f,128.f/std::max(extent.width,extent.height)));
         powderLayer=image({powderSize.width,powderSize.height,1},historyFormat,
                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-        framebuffer(powderLayer,powderSize,historyFormat);
+        framebuffer(powderLayer,powderSize,{historyFormat});
     }
-    for(uint32_t i=0;i<frames.size();++i) {
-        VkDescriptorBufferInfo uniform{frames[i].uniform.handle,0,sizeof(FrameUniforms)};
+    for(uint32_t i=0;i<frames.size();++i) for(uint32_t e=0;e<eyeCount();++e) {
+        auto& eye=frames[i].eyes[e];
+        VkDescriptorBufferInfo uniform{eye.uniform.handle,0,uniformSize()};
         std::array<VkDescriptorImageInfo,samplerCount> images{};
         auto add=[&](int binding,Image& img,VkSampler sm) {
-            images[binding-1]={sm,img.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            auto view=img.eyeViews[e] ? img.eyeViews[e] : img.view;
+            images[binding-1]={sm,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         };
         // Supply valid textures for unused slots across world switches.
         add(1,terrain() ? elevation : detailMap,repeat);
@@ -735,9 +717,9 @@ void Renderer::State::updateSets() {
         add(5,clouds,repeat);
         add(6,color,nearest);
         add(7,depth,nearest);
-        add(8,frames[i^1].history,linear);
-        add(9,frames[i].history,linear);
-        add(10,frames[i].ui,stereo ? linear : nearest);
+        add(8,frames[i^1].eyes[e].history,linear);
+        add(9,eye.history,linear);
+        add(10,eye.ui,stereo ? linear : nearest);
         add(11,shadowMap,comparator);
         add(12,detailMap,meadow() ? linear : repeat);
         add(13,festival() || vespers() ? pigments : clouds,vespers() ? anisotropic : linear);
@@ -746,7 +728,7 @@ void Renderer::State::updateSets() {
         for(uint32_t b=0;b<writes.size();++b) {
             auto& w=writes[b];
             w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w.dstSet=frames[i].set;
+            w.dstSet=eye.set;
             w.dstBinding=b; w.descriptorCount=1;
             w.descriptorType=b==0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             if (b) w.pImageInfo=&images[b-1];
@@ -758,10 +740,12 @@ void Renderer::State::updateSets() {
 
 // Vulkan 1.1 render passes work on the original XR2 as well as desktop.
 // Layout transitions stay explicit, shared with texture and history uploads.
-VkRenderPass Renderer::State::renderPass(VkFormat format,bool useDepth) {
-    for(auto pass:passes)
-        if(pass.color==format && pass.depth==useDepth) return pass.handle;
-    VkAttachmentDescription attachments[2]{};
+VkRenderPass Renderer::State::renderPass(Pass pass) {
+    const auto format=pass.color;
+    const bool useDepth=pass.depth;
+    for(const auto& cached:passes)
+        if(cached.color==format && cached.depth==useDepth && cached.foveated==pass.foveated) return cached.handle;
+    VkAttachmentDescription attachments[3]{};
     uint32_t count=0;
     auto attachment=[&](VkFormat type,VkImageLayout layout) {
         auto& a=attachments[count];
@@ -787,31 +771,54 @@ VkRenderPass Renderer::State::renderPass(VkFormat format,bool useDepth) {
         subpass.pDepthStencilAttachment=&z;
     }
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    const uint32_t bothEyes=3;
+    VkRenderPassMultiviewCreateInfo multiview{VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO};
+    if(config.multiview && useDepth && format==sceneFormat) {
+        multiview.subpassCount=multiview.correlationMaskCount=1;
+        multiview.pViewMasks=multiview.pCorrelationMasks=&bothEyes;
+        info.pNext=&multiview;
+    }
+    VkRenderPassFragmentDensityMapCreateInfoEXT density{VK_STRUCTURE_TYPE_RENDER_PASS_FRAGMENT_DENSITY_MAP_CREATE_INFO_EXT};
+    if(pass.foveated) {
+        auto ref=attachment(rate.format,rate.layout);
+        attachments[ref.attachment].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
+        attachments[ref.attachment].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        if(rate.format==VK_FORMAT_R8G8_UNORM) {
+            density.fragmentDensityMapAttachment=ref;
+            density.pNext=info.pNext;
+            info.pNext=&density;
+        }
+    }
     info.attachmentCount=count;
     info.pAttachments=attachments;
     info.subpassCount=1;
     info.pSubpasses=&subpass;
-    VkRenderPass handle{};
-    VK_CHECK(vkCreateRenderPass(device,&info,nullptr,&handle));
-    passes.push_back({format,useDepth,handle});
-    return handle;
+    if(pass.foveated && rate.format==VK_FORMAT_R8_UINT)
+        VK_CHECK(rate.createPass(device,info,multiview.subpassCount ? bothEyes : 0,pass.handle));
+    else VK_CHECK(vkCreateRenderPass(device,&info,nullptr,&pass.handle));
+    passes.push_back(pass);
+    return pass.handle;
 }
 
-void Renderer::State::framebuffer(Image& target,VkExtent2D size,VkFormat format,Image* z) {
-    target.pass=renderPass(format,z || format==VK_FORMAT_UNDEFINED);
-    VkImageView views[]={target.view,z ? z->view : VK_NULL_HANDLE};
+void Renderer::State::framebuffer(Image& target,VkExtent2D size,Pass pass,Image* z) {
+    target.pass=renderPass(pass);
+    VkImageView views[]={target.view,z ? z->view : VK_NULL_HANDLE,VK_NULL_HANDLE};
     VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     info.renderPass=target.pass;
-    info.attachmentCount=z ? 2 : 1;
+    info.attachmentCount=(z ? 2 : 1)+pass.foveated;
     info.pAttachments=views;
     info.width=size.width;
     info.height=size.height;
     info.layers=1;
-    VK_CHECK(vkCreateFramebuffer(device,&info,nullptr,&target.framebuffer));
+    target.framebuffers.resize(pass.foveated ? maps.size() : 1);
+    for(size_t i=0;i<target.framebuffers.size();++i) {
+        if(pass.foveated) views[info.attachmentCount-1]=maps[i].view;
+        VK_CHECK(vkCreateFramebuffer(device,&info,nullptr,&target.framebuffers[i]));
+    }
 }
 
 VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<const uint32_t> fs,
-                                      VkFormat format,bool useDepth,bool add,
+                                      Pass pass,bool add,
                                       std::span<const VkVertexInputAttributeDescription> attributes,uint32_t stride){
     auto shader=[&](auto code) {
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -842,8 +849,8 @@ VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<cons
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    ds.depthTestEnable=useDepth;
-    ds.depthWriteEnable=useDepth && !add;
+    ds.depthTestEnable=pass.depth;
+    ds.depthWriteEnable=pass.depth && !add;
     ds.depthCompareOp=VK_COMPARE_OP_GREATER_OR_EQUAL;
     VkPipelineColorBlendAttachmentState blend{};
     blend.colorWriteMask=0xf;
@@ -858,7 +865,14 @@ VkPipeline Renderer::State::pipeline(std::span<const uint32_t> vs,std::span<cons
     dynamic.dynamicStateCount=2;
     dynamic.pDynamicStates=states;
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    ci.renderPass=renderPass(format,useDepth);
+    ci.renderPass=renderPass(pass);
+    VkPipelineFragmentShadingRateStateCreateInfoKHR shading{VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR};
+    if(pass.foveated && rate.format==VK_FORMAT_R8_UINT) {
+        shading.fragmentSize={1,1};
+        shading.combinerOps[0]=VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+        shading.combinerOps[1]=VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
+        ci.pNext=&shading;
+    }
     ci.layout=pipelineLayout;
     ci.stageCount=fs.empty() ? 1 : 2;
     ci.pStages=stages;
@@ -888,32 +902,77 @@ void Renderer::State::buildPipelines(){
     VkVertexInputAttributeDescription lightAttrs[]={
         {0,0,VK_FORMAT_R32G32B32A32_SFLOAT,0},{1,0,VK_FORMAT_R32G32B32A32_SFLOAT,16}
     };
+    // A non-multiview device must never load a module with the MultiView capability.
+#define SCENE_SHADER(name) (config.multiview ? std::span<const uint32_t>(spv::mv_##name) : std::span<const uint32_t>(spv::name))
     if(!shadowPipeline) {
-        shadowPipeline=pipeline(spv::shadowVS,{},VK_FORMAT_UNDEFINED,true,false,gridAttrs,sizeof(Vertex));
-        ground=pipeline(spv::groundVS,spv::groundFS,sceneFormat,true,false,gridAttrs,sizeof(vec3));
-        glow=pipeline(spv::glowVS,spv::glowFS,sceneFormat,true,true,lightAttrs,sizeof(Spark));
-        flora=pipeline(spv::floraVS,spv::floraFS,sceneFormat,true,false);
+        shadowPipeline=pipeline(spv::shadow_vert,{},{VK_FORMAT_UNDEFINED,true},false,gridAttrs,sizeof(Vertex));
+        ground=pipeline(SCENE_SHADER(ground_vert),SCENE_SHADER(ground_frag),scenePass(),false,gridAttrs,sizeof(vec3));
+        glow=pipeline(SCENE_SHADER(glow_vert),spv::glow_frag,scenePass(),true,lightAttrs,sizeof(Spark));
+        flora=pipeline(SCENE_SHADER(flora_vert),spv::flora_frag,scenePass(),false);
     }
     if(vespers()) {
-        solid=pipeline(spv::vespersVS,spv::vespersFS,sceneFormat,true,false,attrs,sizeof(Vertex));
-        waste=pipeline(spv::wasteVS,spv::vespersFS,sceneFormat,true,false,gridAttrs,sizeof(vec3));
-        atmosphere=pipeline(spv::screenVS,spv::tempestFS,historyFormat,false,false);
+        solid=pipeline(SCENE_SHADER(vespers_vert),SCENE_SHADER(vespers_frag),scenePass(),false,attrs,sizeof(Vertex));
+        waste=pipeline(SCENE_SHADER(waste_vert),SCENE_SHADER(vespers_frag),scenePass(),false,gridAttrs,sizeof(vec3));
+        atmosphere=pipeline(spv::screen_vert,spv::tempest_frag,airPass());
     } else if(meridian()) {
-        solid=pipeline(spv::meridianVS,spv::meridianFS,sceneFormat,true,false,attrs,sizeof(Vertex));
-        atmosphere=pipeline(spv::screenVS,spv::azureFS,historyFormat,false,false);
+        solid=pipeline(SCENE_SHADER(meridian_vert),SCENE_SHADER(meridian_frag),scenePass(),false,attrs,sizeof(Vertex));
+        atmosphere=pipeline(spv::screen_vert,spv::azure_frag,airPass());
     } else if(festival()) {
-        solid=pipeline(spv::festivalVS,spv::festivalFS,sceneFormat,true,false,attrs,sizeof(Vertex));
+        solid=pipeline(SCENE_SHADER(festival_vert),SCENE_SHADER(festival_frag),scenePass(),false,attrs,sizeof(Vertex));
 #ifdef WORLDS_MOBILE
-        pigmentPass=pipeline(spv::screenVS,spv::pigmentFS,historyFormat,false,false);
+        pigmentPass=pipeline(spv::screen_vert,spv::pigment_frag,{historyFormat});
 #endif
-        atmosphere=pipeline(spv::screenVS,spv::powderFS,historyFormat,false,false);
+        atmosphere=pipeline(spv::screen_vert,spv::powder_frag,airPass());
     } else if(flooded()) {
-        solid=pipeline(spv::afterimageVS,spv::afterimageFS,sceneFormat,true,false,attrs,sizeof(Vertex));
-        atmosphere=pipeline(spv::screenVS,spv::floodplainFS,historyFormat,false,false);
+        solid=pipeline(SCENE_SHADER(afterimage_vert),SCENE_SHADER(afterimage_frag),scenePass(),false,attrs,sizeof(Vertex));
+        atmosphere=pipeline(spv::screen_vert,spv::floodplain_frag,airPass());
     } else {
-        solid=pipeline(spv::solidVS,spv::solidFS,sceneFormat,true,false,attrs,sizeof(Vertex));
-        atmosphere=pipeline(spv::screenVS,spv::atmosphereFS,historyFormat,false,false);
+        solid=pipeline(SCENE_SHADER(solid_vert),SCENE_SHADER(solid_frag),scenePass(),false,attrs,sizeof(Vertex));
+        atmosphere=pipeline(spv::screen_vert,spv::atmosphere_frag,airPass());
     }
+#undef SCENE_SHADER
+}
+
+// Static EXT maps can be consumed at command recording time. Upload all
+// scales before the first render pass, once the headset has supplied FOVs.
+void Renderer::State::uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cameras) {
+    Foveation pattern(cameras,float(extent.width)/extent.height);
+    bool density=rate.format==VK_FORMAT_R8G8_UNORM;
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkResetCommandBuffer(cmd,0));
+    VK_CHECK(vkBeginCommandBuffer(cmd,&begin));
+    const size_t bytes=mapSize.width*mapSize.height*(density ? 2 : 1);
+    const size_t stride=(bytes+3)&~size_t(3);
+    auto src=buffer(maps.size()*stride,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,true);
+    for(size_t i=0;i<maps.size();++i) {
+        auto size=scaledExtent(std::min(allocatedScale,.5f+float(i)/32.f));
+        vec2 tile=vec2(rate.tile.width,rate.tile.height)/vec2(size.width,size.height);
+        auto dst=static_cast<uint8_t*>(src.mapped)+i*stride;
+        for(uint32_t y=0;y<mapSize.height;++y) for(uint32_t x=0;x<mapSize.width;++x) {
+            uint8_t mask=pattern.rate((vec2(x,y)+.5f)*tile,tile*.5f);
+            if(density) {
+                auto [dx,dy]=Foveation::density(mask);
+                *dst++=dx;
+                *dst++=dy;
+            } else *dst++=mask;
+        }
+        auto& image=maps[i];
+        transition(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset=i*stride;
+        copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+        copy.imageExtent={mapSize.width,mapSize.height,1};
+        vkCmdCopyBufferToImage(cmd,src.handle,image.handle,image.layout,1,&copy);
+        transition(cmd,image,rate.layout);
+    }
+    VK_CHECK(vkEndCommandBuffer(cmd));
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount=1;
+    submit.pCommandBuffers=&cmd;
+    VK_CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+    VK_CHECK(vkQueueWaitIdle(queue));
+    src.destroy(device);
 }
 
 void Renderer::State::releaseTargets() {
@@ -924,7 +983,9 @@ void Renderer::State::releaseTargets() {
     color.destroy(device);
     depth.destroy(device);
     powderLayer.destroy(device);
-    for(auto& frame:frames) frame.history.destroy(device);
+    for(auto& frame:frames) for(auto& eye:frame.eyes) eye.history.destroy(device);
+    for(auto& map:maps) map.destroy(device);
+    maps.clear();
     readback.destroy(device);
     if(swapchain) vkDestroySwapchainKHR(device,swapchain,nullptr);
     swapchain=VK_NULL_HANDLE;
@@ -1014,27 +1075,37 @@ void Renderer::State::updateTargets(){
     }
     if(!finishPass || oldFormat!=outputFormat) {
         vkDestroyPipeline(device,finishPass,nullptr);
-        finishPass=pipeline(spv::screenVS,spv::finishFS,outputFormat,false,false);
+        finishPass=pipeline(spv::screen_vert,spv::finish_frag,{outputFormat});
     }
     allocatedScale=stereo ? config.scale : std::max(1.f,config.scale);
     capacity=scaledExtent(allocatedScale);
     VkExtent3D size={capacity.width,capacity.height,1};
     auto usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
-    color=image(size,sceneFormat,usage);
-    depth=image(size,depthFormat,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-    framebuffer(color,capacity,sceneFormat,&depth);
-    for(auto& frame:frames) {
-        frame.history=image(size,historyFormat,usage);
-        framebuffer(frame.history,capacity,historyFormat);
+    color=image(size,sceneFormat,usage,1,config.multiview);
+    depth=image(size,depthFormat,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,1,config.multiview);
+    if(config.foveated) {
+        mapSize={(capacity.width+rate.tile.width-1)/rate.tile.width,
+                 (capacity.height+rate.tile.height-1)/rate.tile.height};
+        // The adaptive controller steps in 1/32 increments. Preallocate
+        // every map so changing scale never stalls a running frame.
+        maps.resize(1+size_t(std::ceil((allocatedScale-.5f)*32.f)));
+        for(auto& map:maps)
+            map=image({mapSize.width,mapSize.height,1},rate.format,rate.usage|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     }
-    for(auto& output:outputs) framebuffer(output,extent,outputFormat);
+    framebuffer(color,capacity,scenePass(),&depth);
+    for(auto& frame:frames) for(uint32_t e=0;e<eyeCount();++e) {
+        auto& history=frame.eyes[e].history;
+        history=image(size,historyFormat,usage);
+        framebuffer(history,capacity,airPass());
+    }
+    for(auto& output:outputs) framebuffer(output,extent,{outputFormat});
     updateSets();
     dirty=false;
     historyValid=false;
 }
 
 namespace {
-void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nullptr) {
+void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nullptr,size_t map=0) {
     auto layout=target.aspect==VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                                                         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     if(target.layout==layout) barrier(cmd,target,layout,layout,0,1);
@@ -1044,7 +1115,7 @@ void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nu
     const VkClearValue clear[2]{};
     VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     info.renderPass=target.pass;
-    info.framebuffer=target.framebuffer;
+    info.framebuffer=target.framebuffers[map];
     info.renderArea.extent=size;
     info.clearValueCount=depth ? 2 : 1;
     info.pClearValues=clear;
@@ -1067,43 +1138,63 @@ void Renderer::State::castShadows(VkCommandBuffer cmd){
     vkCmdEndRenderPass(cmd);
     transition(cmd,shadowMap,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
-void Renderer::State::renderScene(VkCommandBuffer cmd,const Camera& camera){
-    beginPass(cmd,sceneSize,color,&depth);
+uint32_t Renderer::State::renderScene(VkCommandBuffer cmd,std::span<const Camera> cameras,VkDescriptorSet set){
+    uint32_t draws=0;
+    beginPass(cmd,sceneSize,color,&depth,mapIndex);
+    // Multiview clears bound state at both boundaries of its subpass.
+    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&set,0,nullptr);
     VkDeviceSize offset=0;
     if(terrain()) {
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,vespers()?waste:ground);
         vkCmdBindVertexBuffers(cmd,0,1,&gridVertices.handle,&offset);
         vkCmdBindIndexBuffer(cmd,gridIndices.handle,0,VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd,gridCount,1,0,0,0);
+        ++draws;
     }
 
-    const mat4 m=glm::transpose(camera.projection(float(extent.width)/extent.height));
-    vec4 planes[]={m[3]+m[0],m[3]-m[0],m[3]+m[1],m[3]-m[1],m[3]-m[2]};
-    for(auto& plane:planes) plane/=glm::length(vec3(plane));
+    std::array<std::array<vec4,5>,2> planes;
+    for(size_t e=0;e<cameras.size();++e) {
+        const mat4 m=glm::transpose(cameras[e].projection(float(extent.width)/extent.height));
+        planes[e]={m[3]+m[0],m[3]-m[0],m[3]+m[1],m[3]-m[1],m[3]-m[2]};
+        for(auto& plane:planes[e]) plane/=glm::length(vec3(plane));
+    }
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,solid);
     vkCmdBindVertexBuffers(cmd,0,1,&solidVertices.handle,&offset);
     vkCmdBindIndexBuffer(cmd,solidIndices.handle,0,VK_INDEX_TYPE_UINT32);
     for(const auto& batch:world->mesh.batches) {
-        auto visible=[&](vec3 center) {
-            if(float r=world->cylinderRadius;r>0.f){
-                float a=(center.x-camera.eye.x)/r;
-                center.x=camera.eye.x+(r-center.y)*sinf(a);
-                center.y+=2.f*(r-center.y)*square(sinf(a*.5f));
+        // A batch visible to either eye must survive culling. Vespers
+        // bends the terrain relative to each eye's own tangent plane.
+        auto visible=[&](vec3 position) {
+            for(size_t e=0;e<cameras.size();++e) {
+                vec3 center=position;
+                if(float r=world->cylinderRadius;r>0.f){
+                    float x=cameras[e].eye.x;
+                    float a=(center.x-x)/r;
+                    center.x=x+(r-center.y)*sinf(a);
+                    center.y+=2.f*(r-center.y)*square(sinf(a*.5f));
+                }
+                bool inside=true;
+                for(auto& plane:planes[e])
+                    if(dot(plane,vec4(center,1))<-(batch.radius+.25f)) { inside=false; break; }
+                if(inside) return true;
             }
-            for(auto& plane:planes)
-                if(dot(plane,vec4(center,1))<-(batch.radius+.25f)) return false;
-            return true;
+            return false;
         };
         // The second instance draws the virtual image below the waterline.
         // Real structures occlude it in the same depth buffer.
         bool direct=visible(batch.center);
         bool reflection=flooded() && visible(batch.center*vec3(1,-1,1));
-        if(direct || reflection)
+        if(direct || reflection) {
             vkCmdDrawIndexed(cmd,batch.indexCount,direct+reflection,batch.firstIndex,0,direct ? 0 : 1);
+            ++draws;
+        }
     }
-    if(meadow() && camera.eye.y-world->ground.height(xz(camera.eye))<42.f){
+    if(meadow() && std::any_of(cameras.begin(),cameras.end(),[&](const auto& camera) {
+        return camera.eye.y-world->ground.height(xz(camera.eye))<42.f;
+    })) {
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,flora);
         vkCmdDraw(cmd,6,FLOWER_SIDE*FLOWER_SIDE,0,0);
+        ++draws;
     }
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,glow);
     vkCmdBindVertexBuffers(cmd,0,1,&sparks.handle,&offset);
@@ -1111,9 +1202,10 @@ void Renderer::State::renderScene(VkCommandBuffer cmd,const Camera& camera){
     vkCmdEndRenderPass(cmd);
     transition(cmd,color,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     transition(cmd,depth,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return draws+1; // glow instances
 }
 
-void Renderer::State::updateOverlay(Frame& frame,const Overlay* overlay){
+void Renderer::State::updateOverlay(VkCommandBuffer cmd,Eye& frame,const Overlay* overlay){
     if(overlay && frame.uiSerial!=overlay->revision) {
         size_t bytes=overlay->pixels.size()*sizeof(uint32_t);
         if(overlay->width!=frame.uiWidth || overlay->height!=frame.uiHeight || !frame.uiStaging.handle) {
@@ -1134,56 +1226,24 @@ void Renderer::State::updateOverlay(Frame& frame,const Overlay* overlay){
             vkUpdateDescriptorSets(device,1,&write,0,nullptr);
         }
         std::memcpy(frame.uiStaging.mapped,overlay->pixels.data(),bytes);
-        transition(frame.cmd,frame.ui,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        transition(cmd,frame.ui,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkBufferImageCopy copy{};
         copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
         copy.imageExtent={uint32_t(overlay->width),uint32_t(overlay->height),1};
-        vkCmdCopyBufferToImage(frame.cmd,frame.uiStaging.handle,frame.ui.handle,frame.ui.layout,1,&copy);
+        vkCmdCopyBufferToImage(cmd,frame.uiStaging.handle,frame.ui.handle,frame.ui.layout,1,&copy);
         frame.uiSerial=overlay->revision;
     }
-    transition(frame.cmd,frame.ui,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    transition(cmd,frame.ui,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
-bool Renderer::State::draw(const Camera& camera,float time,const std::string& capture,const Overlay* overlay,bool pixels,
-                           uint32_t eye,uint32_t index,const Camera* other,float fade){
-    if(config.width<=0 || config.height<=0) return false;
-    if(dirty) updateTargets();
+FrameUniforms Renderer::State::uniforms(const Camera& camera,float time,const Overlay* overlay,
+                                         uint32_t eye,const Camera* other,float fade) {
     auto& [previous,previousArc,previousArea]=lenses[eye];
-    uint32_t i=eye*framesPerEye+frameNumber%framesPerEye;
-    auto& frame=frames[i];
-    VK_CHECK(vkWaitForFences(device,1,&frame.ready,true,UINT64_MAX));
-    if(hasTimings && frame.timingReady) {
-        uint64_t stamp[4];
-        VK_CHECK(vkGetQueryPoolResults(device,frame.timestamps,0,4,sizeof(stamp),stamp,sizeof(uint64_t),
-                                       VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT));
-        double toMs=double(properties.limits.timestampPeriod)*1e-6;
-        if(!eye) timings={};
-        timings.sceneMs+=double(stamp[1]-stamp[0])*toMs;
-        timings.airMs+=double(stamp[2]-stamp[1])*toMs;
-        timings.finishMs+=double(stamp[3]-stamp[2])*toMs;
-        if(!stereo) resolution.sample(timings.sceneMs+timings.airMs,timings.finishMs);
-    }
-    sceneSize=scaledExtent(resolution.scale());
-    // Both eyes use the same scale. Apply stereo feedback to the next pair.
-    if(eye && hasTimings && frame.timingReady)
-        resolution.sample(timings.sceneMs+timings.airMs,timings.finishMs);
-    if(window) {
-        auto result=vkAcquireNextImageKHR(device,swapchain,UINT64_MAX,frame.acquired,VK_NULL_HANDLE,&index);
-        if(result==VK_ERROR_OUT_OF_DATE_KHR){ dirty=true; return false; }
-        if(result!=VK_SUBOPTIMAL_KHR) check(result,"Acquire window image");
-    }
-
-    auto cmd=frame.cmd;
-    VK_CHECK(vkResetFences(device,1,&frame.ready));
-    VK_CHECK(vkResetCommandBuffer(cmd,0));
-    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    VK_CHECK(vkBeginCommandBuffer(cmd,&begin));
     float aspect=float(extent.width)/extent.height;
     auto tan=camera.tangents(aspect);
     bool linearOutput=stereo || outputFormat==VK_FORMAT_B8G8R8A8_SRGB || outputFormat==VK_FORMAT_R8G8B8A8_SRGB;
     float historyWeight=config.temporal && historyValid ? .81f : 0.f;
-    float sharpness=config.temporal ? .19f : 0.f;
+    float sharpness=mobileGraphics ? float(config.gsr) : (config.temporal ? .19f : 0.f);
     vec2 area=vec2(sceneSize.width,sceneSize.height)/vec2(capacity.width,capacity.height);
     vec2 jitter(0.f);
     if(config.temporal) {
@@ -1213,7 +1273,6 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
     }
     data.uiEffects.z=fade;
     data.uiEffects.w=stereo ? 1.f : 0.f;
-    updateOverlay(frame,overlay);
     vec3 light=glm::normalize(world->sunDirection);
     data.sun=vec4(light,float(world->environment));
     data.ripples=ripples;
@@ -1247,37 +1306,102 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
                                         plane(light,meridian()?5200.f:2100.f,.5f),vec4(0,0,0,1)));
     previous=data.clip;
     previousArea=area;
-    std::memcpy(frame.uniform.mapped,&data,sizeof(data));
+    return data;
+}
+
+bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std::string& capture,
+                           const Overlay* overlay,bool pixels,std::array<uint32_t,2> indices,float fade) {
+    if(config.width<=0 || config.height<=0) return false;
+    if(dirty) updateTargets();
+    uint32_t i=frameNumber%framesInFlight;
+    auto& frame=frames[i];
+    const uint32_t queries=1+3*eyeCount();
+    VK_CHECK(vkWaitForFences(device,1,&frame.ready,true,UINT64_MAX));
+    if(hasTimings && frame.timingReady) {
+        uint64_t stamp[7];
+        VK_CHECK(vkGetQueryPoolResults(device,frame.timestamps,0,queries,sizeof(stamp),stamp,sizeof(uint64_t),
+                                       VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT));
+        auto elapsed=[&](size_t n) {
+            return double((stamp[n+1]-stamp[n])&timestampMask)*properties.limits.timestampPeriod*1e-6;
+        };
+        timings={};
+        timings.sceneDraws=frame.sceneDraws;
+        timings.recordMs=frame.recordMs;
+        for(size_t e=0;e<eyeCount();++e) {
+            timings.sceneMs+=elapsed(3*e);
+            timings.airMs+=elapsed(3*e+1);
+            timings.finishMs+=elapsed(3*e+2);
+        }
+        resolution.sample(timings.sceneMs+timings.airMs,timings.finishMs);
+    }
+    sceneSize=scaledExtent(resolution.scale());
+    if(config.foveated) {
+        if(maps.front().layout==VK_IMAGE_LAYOUT_UNDEFINED) uploadMaps(frame.cmd,cameras);
+        mapIndex=resolution.scale()==allocatedScale ? maps.size()-1 :
+                 size_t(std::round((resolution.scale()-.5f)*32.f));
+    }
+    auto& index=indices[0];
+    if(window) {
+        auto result=vkAcquireNextImageKHR(device,swapchain,UINT64_MAX,frame.acquired,VK_NULL_HANDLE,&index);
+        if(result==VK_ERROR_OUT_OF_DATE_KHR){ dirty=true; return false; }
+        if(result!=VK_SUBOPTIMAL_KHR) check(result,"Acquire window image");
+    }
+
+    auto start=std::chrono::steady_clock::now();
+    auto cmd=frame.cmd;
+    VK_CHECK(vkResetFences(device,1,&frame.ready));
+    VK_CHECK(vkResetCommandBuffer(cmd,0));
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(cmd,&begin));
+    // One submission per stereo pair, with independent temporal state.
+    std::array<FrameUniforms,2> data;
+    for(uint32_t e=0;e<eyeCount();++e) {
+        auto& eye=frame.eyes[e];
+        data[e]=uniforms(cameras[e],time,overlay,e,stereo ? &cameras[e^1] : nullptr,fade);
+        updateOverlay(cmd,eye,overlay);
+        std::memcpy(eye.uniform.mapped,&data[e],sizeof(FrameUniforms));
+    }
+    if(config.multiview)
+        std::memcpy(static_cast<char*>(frame.eyes[0].uniform.mapped)+sizeof(FrameUniforms),&data[1],sizeof(FrameUniforms));
     if(hasTimings) {
-        vkCmdResetQueryPool(cmd,frame.timestamps,0,4);
+        vkCmdResetQueryPool(cmd,frame.timestamps,0,queries);
         vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,frame.timestamps,0);
     }
-    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&frame.set,0,nullptr);
-    if(shadowsDirty) { castShadows(cmd); shadowsDirty=false; }
-    renderScene(cmd,camera);
-    if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,1);
-    if(pigmentPass) {
-        beginPass(cmd,powderSize,powderLayer);
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pigmentPass);
-        vkCmdDraw(cmd,3,1,0,0);
-        vkCmdEndRenderPass(cmd);
-        transition(cmd,powderLayer,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    auto stamp=[&](uint32_t slot) {
+        if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,slot);
+    };
+    if(shadowsDirty) {
+        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&frame.eyes[0].set,0,nullptr);
+        castShadows(cmd);
+        shadowsDirty=false;
     }
-    transition(cmd,frames[i^1].history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    beginPass(cmd,sceneSize,frame.history);
-    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,atmosphere);
-    vkCmdDraw(cmd,3,1,0,0);
-    vkCmdEndRenderPass(cmd);
-    transition(cmd,frame.history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,2);
+    frame.sceneDraws=0;
+    for(uint32_t e=0;e<eyeCount();++e) {
+        auto& eye=frame.eyes[e];
+        if(!config.multiview) frame.sceneDraws+=renderScene(cmd,cameras.subspan(e,1),eye.set);
+        else if(e==0) frame.sceneDraws+=renderScene(cmd,cameras,eye.set);
+        stamp(3*e+1);
 
+        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&eye.set,0,nullptr);
+        auto fullscreen=[&](VkPipeline pipeline,Image& target,VkExtent2D size) {
+            beginPass(cmd,size,target,nullptr,pipeline==atmosphere ? mapIndex : 0);
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
+            vkCmdDraw(cmd,3,1,0,0);
+            vkCmdEndRenderPass(cmd);
+        };
+        if(pigmentPass) {
+            fullscreen(pigmentPass,powderLayer,powderSize);
+            transition(cmd,powderLayer,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        transition(cmd,frames[i^1].eyes[e].history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        fullscreen(atmosphere,eye.history,sceneSize);
+        transition(cmd,eye.history,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        stamp(3*e+2);
+        fullscreen(finishPass,outputs[indices[e]],extent);
+        stamp(3*e+3);
+    }
     auto& out=outputs[index];
-    beginPass(cmd,extent,out);
-    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,finishPass);
-    vkCmdDraw(cmd,3,1,0,0);
-    vkCmdEndRenderPass(cmd);
-    if(hasTimings) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,3);
-
     if((pixels || !capture.empty()) && canCapture){
         if(!readback.handle)
             readback=buffer(size_t(extent.width)*extent.height*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,true);
@@ -1292,6 +1416,7 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount=1;
     submit.pCommandBuffers=&cmd;
+    frame.recordMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if(window){
         submit.waitSemaphoreCount=submit.signalSemaphoreCount=1;
@@ -1301,10 +1426,8 @@ bool Renderer::State::draw(const Camera& camera,float time,const std::string& ca
     }
     VK_CHECK(vkQueueSubmit(queue,1,&submit,frame.ready));
     frame.timingReady=true;
-    if(!stereo || eye==1) {
-        historyValid=true;
-        ++frameNumber;
-    }
+    historyValid=true;
+    ++frameNumber;
     if(window) {
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         present.waitSemaphoreCount=1;
@@ -1352,9 +1475,11 @@ Renderer::State::~State(){
         for(auto pipeline : {shadowPipeline,ground,glow,flora,finishPass})
             vkDestroyPipeline(device,pipeline,nullptr);
         for(auto& frame:frames) {
-            frame.uniform.destroy(device);
-            frame.ui.destroy(device);
-            frame.uiStaging.destroy(device);
+            for(auto& eye:frame.eyes) {
+                eye.uniform.destroy(device);
+                eye.ui.destroy(device);
+                eye.uiStaging.destroy(device);
+            }
             vkDestroyFence(device,frame.ready,nullptr);
             vkDestroySemaphore(device,frame.acquired,nullptr);
             vkDestroyQueryPool(device,frame.timestamps,nullptr);
@@ -1429,7 +1554,7 @@ glm::ivec2 Renderer::renderSize() const {
 void Renderer::setTemporal(bool enabled){ state->config.temporal=enabled; resetHistory(); }
 bool Renderer::draw(const Camera& camera,float time,const std::string& capture,const Overlay* overlay){
     if(state->stereo) throw std::logic_error("A headset requires two views.");
-    return state->draw(camera,time,capture,overlay);
+    return state->draw({&camera,1},time,capture,overlay);
 }
 void Renderer::drawStereo(const std::array<Camera,2>& cameras,const std::array<uint32_t,2>& indices,
                           float time,const Overlay* overlay,float fade){
@@ -1437,12 +1562,11 @@ void Renderer::drawStereo(const std::array<Camera,2>& cameras,const std::array<u
     const auto& chains=state->stereo->images;
     if(indices[0]>=chains[0].size() || indices[1]>=chains[1].size())
         throw std::out_of_range("Invalid stereo image index.");
-    state->draw(cameras[0],time,{},overlay,false,0,indices[0],&cameras[1],fade);
-    state->draw(cameras[1],time,{},overlay,false,1,uint32_t(chains[0].size())+indices[1],&cameras[0],fade);
+    state->draw(cameras,time,{},overlay,false,{indices[0],uint32_t(chains[0].size())+indices[1]},fade);
 }
 std::span<const uint32_t> Renderer::renderPixels(const Camera& camera,float time){
     if(state->window || state->stereo) throw std::logic_error("renderPixels needs an offscreen renderer.");
-    if(!state->draw(camera,time,{},nullptr,true)) return {};
+    if(!state->draw({&camera,1},time,{},nullptr,true)) return {};
     return {static_cast<const uint32_t*>(state->readback.mapped),size_t(state->extent.width)*state->extent.height};
 }
 Timings Renderer::timings() const { return state->timings; }

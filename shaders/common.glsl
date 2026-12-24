@@ -1,6 +1,9 @@
 #ifndef COMMON_GLSL
 #define COMMON_GLSL
-layout(std140, set=0, binding=0) uniform Frame {
+#ifdef WORLDS_MULTIVIEW
+#extension GL_EXT_multiview : require
+#endif
+struct CameraData {
     mat4 clip;
     mat4 lastClip;
     vec4 eyeTime;
@@ -18,7 +21,15 @@ layout(std140, set=0, binding=0) uniform Frame {
     vec4 carHeights,gateOffsets;
     vec4 cylinder; // Radius and circumference in metres, zero for flat worlds.
     vec4 panelRight,panelUp,panelForward;
-} cam;
+};
+layout(std140, set=0, binding=0) uniform Frame {
+#ifdef WORLDS_MULTIVIEW
+    CameraData cameras[2];
+#define cam cameras[gl_ViewIndex]
+#else
+    CameraData cam;
+#endif
+};
 layout(binding=1) uniform sampler2D elevations;
 layout(binding=2) uniform sampler2D relief;
 layout(binding=3) uniform sampler2D rocks;

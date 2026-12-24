@@ -34,6 +34,8 @@ constexpr std::string_view help=R"(  /  Native procedural landscapes
   --world ID          Select a world (see --list-worlds, Tab to switch)
   --view N            Initial vantage point, numbered from 1
   --vr                Play on the active OpenXR headset (WiVRn or SteamVR)
+  --foveated          Reduce peripheral shading in VR where supported
+  --multiview         Submit stereo geometry together when Vulkan supports it
   --windowed          Start in a resizable window instead of fullscreen
   --size WxH          Window or offscreen resolution, e.g. 5120x1440
   --scale N           Internal resolution multiplier, 0.50 to 1.50
@@ -118,6 +120,8 @@ std::optional<Options> parse(int argc,char** argv){
             o.camera=coords;
         } else if(a=="--view") o.view=size_t(number(next(),1,99)-1);
         else if(a=="--vr") o.vr=true;
+        else if(a=="--multiview") g.multiview=true;
+        else if(a=="--foveated") g.foveated=true;
         else if(a=="--windowed") o.fullscreen=false;
         else if(a=="--fullscreen") o.fullscreen=true;
         else if(a=="--architectural") o.architectural=true;
@@ -144,6 +148,8 @@ std::optional<Options> parse(int argc,char** argv){
     }
     if(!o.capture.empty() && o.benchmark)
         throw std::invalid_argument("Choose --capture or --benchmark for a single run.");
+    if(!o.vr && (g.foveated || g.multiview))
+        throw std::invalid_argument("--foveated and --multiview require --vr.");
     if(o.vr) {
 #ifndef WORLDS_OPENXR
         throw std::invalid_argument("VR is unavailable in this build. Install the OpenXR SDK and rebuild with -DWORLDS_OPENXR=ON.");

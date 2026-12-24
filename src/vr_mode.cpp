@@ -42,6 +42,12 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
     display.height=int(headset.extent.height);
     display.stats=options.stats;
     display.paused=options.guide;
+    auto settings=renderer.settings();
+    display.foveated=settings.foveated;
+    display.multiview=settings.multiview;
+    display.gsr=settings.gsr;
+    std::vector<double> gpuSamples;
+    if(options.frames) gpuSamples.reserve(std::min(options.frames,8192));
     int frames=0,station=0,counter=0;
     auto first=Clock::now(),sampleTime=first,lastFrame=first;
     XrTime lastPrediction=0;
@@ -92,8 +98,9 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
         if(rate.observe(frame.interval,frame.displayHz)) {
             // Budget about 80% of a display interval for both eyes. Leave
             // time for compositing and streaming. OpenXR alone paces us.
-            renderer.setTarget(rate.hz()*1.17f);
-            std::cout<<"VR | Display "<<rate.hz()<<" Hz\n"<<std::flush;
+            if(options.adaptiveVR) renderer.setTarget(rate.hz()*1.17f);
+            std::cout<<"VR | Display "<<rate.hz()<<" Hz | "<<(options.adaptiveVR ? "adaptive ceiling " : "fixed scale ")
+                     <<settings.scale<<"\n"<<std::flush;
         }
         // Advance simulation once per predicted display interval. Never
         // simulate elapsed time spent in the system menu or loading a world.
@@ -191,15 +198,20 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
             display.fps=float(counter/span);
             if(mobileGraphics && lastFrame-lastReport>=2s) {
                 auto gpu=renderer.timings();
-                std::cout<<std::format("VR | {} | {:.1f} fps at {}x{} per eye | GPU pair {:.2f} + {:.2f} + {:.2f} ms\n",
+                std::cout<<std::format("VR | {} | {:.1f} fps at {}x{} per eye | GPU pair {:.2f} + {:.2f} + {:.2f} ms | {} draws, record {:.3f} ms\n",
                     worlds[current].id,display.fps,display.renderSize.x,display.renderSize.y,
-                    gpu.sceneMs,gpu.airMs,gpu.finishMs);
+                    gpu.sceneMs,gpu.airMs,gpu.finishMs,gpu.sceneDraws,gpu.recordMs);
                 lastReport=lastFrame;
             }
             sampleTime=lastFrame;
             counter=0;
         }
-        if(options.frames && frames>=options.frames) quit=true;
+        if(options.frames) {
+            // Like the PC stereo benchmark, omit startup and shader warmup.
+            double ms=renderer.timings().totalMs();
+            if(frames>32 && frames<=options.frames && ms>0 && gpuSamples.size()<8192) gpuSamples.push_back(ms);
+            if(frames>=options.frames) quit=true;
+        }
 
         // Only replace GPU resources after submitting a fully faded frame.
         if(fade>=1 && (nextView || (loading.valid() && loading.wait_for(0s)==std::future_status::ready))) {
@@ -230,6 +242,15 @@ void runVR(const Options& options,World& world,Pilot& pilot,OpenXR& headset,cons
         }
     }
     renderer.finish();
+    if(!gpuSamples.empty()) {
+        std::sort(gpuSamples.begin(),gpuSamples.end());
+        auto percentile=[&](double q) {
+            double i=(gpuSamples.size()-1)*q;
+            return std::lerp(gpuSamples[size_t(i)],gpuSamples[size_t(std::ceil(i))],i-std::floor(i));
+        };
+        std::cout<<std::format("VR | {} GPU pairs | median {:.3f} ms | p95 {:.3f} ms\n",
+                               gpuSamples.size(),percentile(.5),percentile(.95));
+    }
     if(frames>2) {
         double seconds=std::chrono::duration<double>(lastFrame-first).count();
         std::cout<<std::format("VR | {} stereo frames | {:.1f} fps | last GPU pair {:.2f} ms at {:.0f}%\n",

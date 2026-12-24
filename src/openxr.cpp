@@ -139,6 +139,9 @@ void OpenXR::initialize() {
     XrViewConfigurationView views[2]={{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     XR_CHECK(xrEnumerateViewConfigurationViews(instance,system,stereoType,2,&count,views));
     auto& [l,r]=views;
+    for(const auto& view:views)
+        std::cout<<"OpenXR | Eye recommended "<<view.recommendedImageRectWidth<<"x"<<view.recommendedImageRectHeight
+                 <<" | maximum "<<view.maxImageRectWidth<<"x"<<view.maxImageRectHeight<<"\n";
     extent.width=std::min({std::max(l.recommendedImageRectWidth,r.recommendedImageRectWidth),
                            l.maxImageRectWidth,r.maxImageRectWidth});
     extent.height=std::min({std::max(l.recommendedImageRectHeight,r.recommendedImageRectHeight),
@@ -443,8 +446,19 @@ OpenXR::Status OpenXR::poll(bool quit) {
             running=true;
             // A compositor can give the application half-rate predictions
             // under load. Prefer the actual display rate for GPU budgeting.
-            if(refreshRate && XR_FAILED(XR_FN(xrGetDisplayRefreshRateFB)(session,&displayHz)))
-                displayHz=0.f;
+            if(refreshRate) {
+                if(XR_FAILED(XR_FN(xrGetDisplayRefreshRateFB)(session,&displayHz))) displayHz=0.f;
+                auto enumerate=XR_FN(xrEnumerateDisplayRefreshRatesFB);
+                uint32_t count=0;
+                if(XR_SUCCEEDED(enumerate(session,0,&count,nullptr)) && count) {
+                    std::vector<float> rates(count);
+                    if(XR_SUCCEEDED(enumerate(session,count,&count,rates.data()))) {
+                        std::cout<<"OpenXR | Refresh rates";
+                        for(float hz:rates) std::cout<<" "<<hz;
+                        std::cout<<" Hz | current "<<displayHz<<" Hz\n";
+                    }
+                }
+            }
             break;
         }
         case XR_SESSION_STATE_STOPPING:

@@ -34,13 +34,16 @@ target_include_directories(landscape PUBLIC src)
 target_compile_definitions(landscape PUBLIC GLM_FORCE_RADIANS GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_XYZW_ONLY)
 target_compile_options(landscape PRIVATE -Wall -Wextra -Wpedantic)
 
-add_library(worlds_runtime src/renderer.cpp src/audio.cpp src/interface.cpp)
+add_library(worlds_runtime src/renderer.cpp src/shading_rate.cpp src/audio.cpp src/interface.cpp)
 target_include_directories(worlds_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(worlds_runtime PUBLIC landscape Vulkan::Vulkan)
 if(WORLDS_MOBILE)
     target_compile_definitions(landscape PUBLIC WORLDS_MOBILE=1)
     set(shader_options -DWORLDS_MOBILE=1)
     set(mobile_shaders pigment.frag)
+    if(NOT ANDROID)
+        configure_file(licenses/sgsr.txt licenses/sgsr.txt COPYONLY)
+    endif()
 endif()
 target_compile_options(worlds_runtime PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
 if(ANDROID)
@@ -71,21 +74,39 @@ elseif(WORLDS_OPENXR)
 endif()
 
 # Embed the shaders so the executable can be run from any working directory.
-foreach(shader shadow.vert solid.vert solid.frag ground.vert ground.frag glow.vert glow.frag
-               flora.vert flora.frag screen.vert atmosphere.frag finish.frag
-               afterimage.vert afterimage.frag floodplain.frag
-               festival.vert festival.frag powder.frag meridian.vert meridian.frag azure.frag
-               vespers.vert vespers.frag waste.vert tempest.frag ${mobile_shaders})
-    set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}")
+set(view_shaders solid.vert solid.frag ground.vert ground.frag glow.vert flora.vert
+                 afterimage.vert afterimage.frag festival.vert festival.frag meridian.vert meridian.frag
+                 vespers.vert vespers.frag waste.vert)
+set(shader_header "")
+foreach(shader IN LISTS view_shaders)
+    list(APPEND stereo_shaders "mv_${shader}")
+endforeach()
+foreach(shader shadow.vert glow.frag flora.frag screen.vert finish.frag atmosphere.frag
+               floodplain.frag powder.frag azure.frag tempest.frag ${mobile_shaders}
+               ${view_shaders} ${stereo_shaders})
+    string(REGEX REPLACE "^mv_" "" filename "${shader}")
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${filename}")
     set(generated "${CMAKE_CURRENT_BINARY_DIR}/${shader}.inc")
+    set(flags ${shader_options})
+    if(shader MATCHES "^mv_")
+        list(APPEND flags -DWORLDS_MULTIVIEW=1)
+    endif()
     add_custom_command(OUTPUT "${generated}"
-        COMMAND Vulkan::glslc ${shader_options} --target-env=vulkan1.1 --target-spv=spv1.3 -O -mfmt=c "${source}" -o "${generated}"
-        DEPENDS "${source}" shaders/common.glsl shaders/mesh_limits.h shaders/land.glsl shaders/resolve.glsl shaders/ink.glsl shaders/vespers.glsl shaders/pigment.glsl
+        COMMAND Vulkan::glslc ${flags} --target-env=vulkan1.1 --target-spv=spv1.3 -O -mfmt=c
+                -MD -MF "${generated}.d" "${source}" -o "${generated}"
+        DEPFILE "${generated}.d"
+        DEPENDS "${source}"
         VERBATIM)
     target_sources(worlds_runtime PRIVATE "${generated}")
+    string(MAKE_C_IDENTIFIER "${shader}" name)
+    string(APPEND shader_header "constexpr uint32_t ${name}[] =\n#include \"${shader}.inc\"\n;\n")
 endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders.inc" CONTENT "${shader_header}")
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID)
+    add_executable(bench_stereo EXCLUDE_FROM_ALL tests/bench_stereo.cpp)
+    target_link_libraries(bench_stereo PRIVATE worlds_runtime)
+    target_compile_options(bench_stereo PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
     add_executable(check_world tests/check_world.cpp)
     target_link_libraries(check_world PRIVATE landscape)
     add_test(NAME world COMMAND check_world)

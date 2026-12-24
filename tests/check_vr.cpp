@@ -1,4 +1,5 @@
 #include "vr.hpp"
+#include "foveation.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -56,6 +57,50 @@ void projection() {
         auto center=project(c.eye+c.direction()*24.f);
         require(glm::length(vec2(center))<1e-5f,"Lens center and projected ray disagree");
         require(std::abs(project(c.eye+c.forward*.048f).z-1.f)<.0001f,"Reverse-Z near plane");
+    }
+}
+void foveation() {
+    Pilot pilot;
+    TrackingRig rig;
+    auto views=sample({0,1.66f,0});
+    for(size_t e=0;e<2;++e)
+        views[e].orientation=glm::angleAxis(e ? -.07f : .07f,vec3(0,1,0));
+    rig.track(pilot,views);
+    auto eyes=rig.cameras(pilot,views);
+    Foveation map(eyes,1.f);
+    vec3 axis=glm::normalize(eyes[0].forward+eyes[1].forward);
+    for(size_t e=0;e<2;++e) {
+        vec4 p=eyes[e].projection(1.f)*vec4(eyes[e].eye+axis*5.f,1.f);
+        vec2 center=vec2(p)*(.5f/p.w)+.5f;
+        require(glm::length(center-map.lenses[e].center)<1e-5f,"Fovea escaped canted projection");
+        for(int i=0;i<32;++i) {
+            vec2 dir(cosf(tau*i/32),sinf(tau*i/32));
+            auto uv=center+.42f*dir/map.lenses[e].span;
+            require(map.rate(uv,vec2(0))==0,"Coarse fragments inside the protected angle");
+            for(float size:{752.f,1034.f,1316.f,1504.f}) {
+                vec2 tile=vec2(32.f/size);
+                vec2 midpoint=(glm::floor(uv/tile)+.5f)*tile;
+                require(map.rate(midpoint,tile*.5f)==0,"Adaptive scale moved the fovea");
+            }
+        }
+    }
+    for(auto& c:eyes) {
+        c.forward=axis;
+        c.right=glm::normalize(cross(c.up,axis));
+        c.shift=c.shiftX=0;
+        c.halfTangents=vec2(1);
+    }
+    Foveation symmetric(eyes,1.f);
+    require(symmetric.rate({.5f,.5f},{0,0})==0,"Centre must be full rate");
+    require(symmetric.rate({.8f,.5f},{0,0})==4,"Wrong horizontal shading rate");
+    require(symmetric.rate({.5f,.8f},{0,0})==1,"Wrong vertical shading rate");
+    require(symmetric.rate({.03f,.03f},{0,0})==5,"Corners must be coarse");
+    for(uint8_t mask:{0,1,4,5}) {
+        auto [x,y]=Foveation::density(mask);
+        auto valid=[](int value,bool coarse) {
+            return coarse ? (255.f/value>=2 && 255.f/value<2.1f) : value==255;
+        };
+        require(valid(x,mask&4) && valid(y,mask&1),"Density map lost the requested shading rate");
     }
 }
 void tracking() {
@@ -219,6 +264,7 @@ void budget() {
 int main() {
     try {
         projection();
+        foveation();
         tracking();
         travel();
         controls();

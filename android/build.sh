@@ -52,6 +52,7 @@ cp "$deps/openxr/jni/arm64-v8a/libopenxr_loader.so" lib/arm64-v8a/
 cp "$deps/glm-1.0.1/copying.txt" licenses/glm.txt
 cp "$deps/openxr/META-INF/LICENSE" licenses/openxr.txt
 cp "$ndk/sources/android/native_app_glue/NOTICE" licenses/native-app-glue.txt
+cp "$root/licenses/sgsr.txt" licenses/
 "$tools/aapt2" compile --dir "$root/android/res" -o resources.zip
 "$tools/aapt2" link -I "$platform" --manifest "$root/android/AndroidManifest.xml" \
     --debug-mode -o base.apk resources.zip
