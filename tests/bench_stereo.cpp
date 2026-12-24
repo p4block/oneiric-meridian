@@ -308,7 +308,7 @@ int main(int argc,char** argv) try {
                 r.drawStereo(rig.cameras(pilot,eyes),indices,t,overlay);
                 if(i>=warmup) {
                     auto timing=r.timings();
-                    if(!(timing.totalMs()>0)) throw std::runtime_error("GPU timestamps unavailable.");
+                    if(!(timing.totalMs()>0)) continue;
                     draws.push_back(timing.sceneDraws);
                     record.push_back(timing.recordMs);
                     scene.push_back(timing.sceneMs);
@@ -319,9 +319,12 @@ int main(int argc,char** argv) try {
             }
             double wall=std::chrono::duration<double,std::milli>(Clock::now()-start).count()/count;
             r.finish();
+            if(total.empty()) throw std::runtime_error("GPU timestamps unavailable.");
+            if(total.size()!=size_t(count))
+                std::cerr<<spec.id<<" view "<<vi+1<<" | missing "<<count-total.size()<<" GPU samples\n";
             out<<std::format("{},{},{},{},{},{},{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{},{},{}\n",
                 mobileGraphics?"mobile":"desktop",spec.id,vi+1,r.renderSize().x,size,
-                int(r.settings().multiview),int(settings.gsr),int(r.settings().foveated),count,
+                int(r.settings().multiview),int(settings.gsr),int(r.settings().foveated),total.size(),
                 percentile(draws,.5),percentile(record,.5),percentile(scene,.5),percentile(air,.5),
                 percentile(finish,.5),percentile(total,.5),percentile(total,.95),wall,
                 pico4?"pico4":"asymmetric",int(motion),int(vary));

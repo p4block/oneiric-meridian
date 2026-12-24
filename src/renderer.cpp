@@ -317,6 +317,7 @@ struct Renderer::State {
     FrameUniforms uniforms(const Camera& camera,float time,const Overlay* overlay,
                            uint32_t eye,const Camera* other,float fade);
     uint32_t renderScene(VkCommandBuffer cmd,std::span<const Camera> cameras,VkDescriptorSet set);
+    void readTimings(const Frame& frame,uint32_t queries);
     bool draw(std::span<const Camera> cameras,float time,const std::string& capture,const Overlay* overlay,
               bool pixels=false,std::array<uint32_t,2> indices={},float fade=0.f);
 };
@@ -1368,6 +1369,29 @@ FrameUniforms Renderer::State::uniforms(const Camera& camera,float time,const Ov
     return data;
 }
 
+void Renderer::State::readTimings(const Frame& frame,uint32_t queries) {
+    // The submission fence has already signalled. On Adreno 650, asking
+    // the driver to wait again for a missing timestamp can hang forever.
+    // Drop that sample without feeding stale data to the adaptive scaler.
+    timings={};
+    uint64_t stamp[7];
+    VkResult result=vkGetQueryPoolResults(device,frame.timestamps,0,queries,sizeof(stamp),
+                                          stamp,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
+    if(result==VK_NOT_READY) return;
+    check(result,"Read GPU timestamps");
+    auto elapsed=[&](size_t n) {
+        return double((stamp[n+1]-stamp[n])&timestampMask)*properties.limits.timestampPeriod*1e-6;
+    };
+    timings.sceneDraws=frame.sceneDraws;
+    timings.recordMs=frame.recordMs;
+    for(size_t e=0;e<eyeCount();++e) {
+        timings.sceneMs+=elapsed(3*e);
+        timings.airMs+=elapsed(3*e+1);
+        timings.finishMs+=elapsed(3*e+2);
+    }
+    resolution.sample(timings.sceneMs+timings.airMs,timings.finishMs);
+}
+
 bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std::string& capture,
                            const Overlay* overlay,bool pixels,std::array<uint32_t,2> indices,float fade) {
     if(config.width<=0 || config.height<=0) return false;
@@ -1376,23 +1400,7 @@ bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std:
     auto& frame=frames[i];
     const uint32_t queries=1+3*eyeCount();
     VK_CHECK(vkWaitForFences(device,1,&frame.ready,true,UINT64_MAX));
-    if(hasTimings && frame.timingReady) {
-        uint64_t stamp[7];
-        VK_CHECK(vkGetQueryPoolResults(device,frame.timestamps,0,queries,sizeof(stamp),stamp,sizeof(uint64_t),
-                                       VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT));
-        auto elapsed=[&](size_t n) {
-            return double((stamp[n+1]-stamp[n])&timestampMask)*properties.limits.timestampPeriod*1e-6;
-        };
-        timings={};
-        timings.sceneDraws=frame.sceneDraws;
-        timings.recordMs=frame.recordMs;
-        for(size_t e=0;e<eyeCount();++e) {
-            timings.sceneMs+=elapsed(3*e);
-            timings.airMs+=elapsed(3*e+1);
-            timings.finishMs+=elapsed(3*e+2);
-        }
-        resolution.sample(timings.sceneMs+timings.airMs,timings.finishMs);
-    }
+    if(hasTimings && frame.timingReady) readTimings(frame,queries);
     sceneSize=scaledExtent(resolution.scale());
     if(config.foveated) {
         if(maps.front().layout==VK_IMAGE_LAYOUT_UNDEFINED) uploadMaps(frame.cmd,cameras);
