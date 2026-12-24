@@ -327,7 +327,7 @@ class Vespers : public Geometry {
             vec2 a=s.center+u*r.x+v*r.y;
             shard(floor(a),w,w*rng.range(.31f,1.39f),w*rng.range(.37f,.97f),rng.range(0,tau));
         }
-        mesh.finishBatch();
+        mesh.finishBatch(225.f);
     }
 
     void procession() {
@@ -446,7 +446,9 @@ class Vespers : public Geometry {
                         tussock(p+compass(rng.range(0,tau))*rng.range(.12f,1.67f),h*rng.range(.44f,1.f),8);
                 }
             }
-            mesh.finishBatch();
+            // The distant gravel beds disappear into the dust. Preserve
+            // the close ridge, monoliths and figures at every distance.
+            mesh.finishBatch(225.f);
         }
         // The lip is coming apart into scree. A few dark fragments and
         // seed heads cross its silhouette, picking out the contour.
@@ -478,7 +480,7 @@ class Vespers : public Geometry {
                 float sz=.012f+.072f*powf(rng.next(),4.f);
                 shard(p,sz,sz*rng.range(.46f,1.13f),sz*.54f,a,true);
             }
-            mesh.finishBatch();
+            mesh.finishBatch(144.f);
             mesh.batches.back().radius+=3.8f;
         }
         // Dust close to the eye catches a little of the grazing light.

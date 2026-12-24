@@ -16,7 +16,7 @@ bool World::inWater(vec3 eye) const {
     return true;
 }
 
-void Mesh::finishBatch() {
+void Mesh::finishBatch(float mobileRange) {
     uint32_t start = batches.empty() ? 0u : batches.back().firstIndex + batches.back().indexCount;
     if (start == indices.size()) return;
     vec3 lo(std::numeric_limits<float>::max()), hi(-lo);
@@ -25,7 +25,7 @@ void Mesh::finishBatch() {
         lo = glm::min(lo, p);
         hi = glm::max(hi, p);
     }
-    batches.push_back({start, uint32_t(indices.size())-start, (hi+lo)*.5f, glm::length(hi-lo)*.5f});
+    batches.push_back({start, uint32_t(indices.size())-start, (hi+lo)*.5f, glm::length(hi-lo)*.5f,false,mobileRange});
 }
 
 std::span<const WorldSpec> catalog() {

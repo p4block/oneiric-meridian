@@ -852,18 +852,27 @@ class Meridian : public Geometry {
         vec2 shift=rng.next()*vec2(211.7f,307.4f);
         for(int j=0;j<=latitudes;++j) {
             float phi=tau*(float(j)/latitudes-.5f)*.5f;
-            for(int i=0;i<slices;++i) {
+            // The cloud and foliage materials use world coordinates. Join
+            // the coincident vertices at each pole and draw a triangle fan.
+            int count=mobileGraphics && (j==0 || j==latitudes) ? 1 : slices;
+            uint32_t row=uint32_t(mesh.vertices.size());
+            for(int i=0;i<count;++i) {
                 float a=tau*i/slices;
                 vec3 normal(cosf(a)*cosf(phi),sinf(phi),sinf(a)*cosf(phi));
                 vec2 basis=vec2(normal.x+normal.y*.53f,normal.z-normal.y*.73f);
                 float bump=noise(shift+basis*3.1f,901)+.58f*noise(shift+basis*8.83f,225);
                 vec3 q=center+radii*normal*(1.f+bump*roughness);
                 point(q,normalize(normal/radii),{a,phi},f);
-                if(j) {
-                    auto x=first+(j-1)*slices+i,y=first+(j-1)*slices+(i+1)%slices;
-                    mesh.indices.insert(mesh.indices.end(),{x,x+slices,y,y,x+slices,y+slices});
-                }
             }
+            if(j) for(int i=0;i<slices;++i) {
+                uint32_t next=(i+1)%slices;
+                if(mobileGraphics && j==1)
+                    mesh.indices.insert(mesh.indices.end(),{first,row+i,row+next});
+                else if(count==1)
+                    mesh.indices.insert(mesh.indices.end(),{first+i,row,first+next});
+                else mesh.indices.insert(mesh.indices.end(),{first+i,row+i,first+next,first+next,row+i,row+next});
+            }
+            first=row;
         }
     }
 
@@ -915,7 +924,9 @@ class Meridian : public Geometry {
             point(p+up*h+east*.57f*h+north*w,up,{.51f,h},f);
             mesh.indices.insert(mesh.indices.end(),{base,base+1,base+2});
         }
-        mesh.finishBatch();
+        // The small bushes along each shore are subpixel from the other
+        // islands. Preserve the much taller gardens on the city deck.
+        mesh.finishBatch(960.f);
         for(float x:{2424.f,-2496.f}) {
             float sign=glm::sign(x);
             for(int i=0;i<134;++i) {
@@ -923,7 +934,7 @@ class Meridian : public Geometry {
                 if(std::abs(p.z)<1.9f) continue;
                 cluster(p,rng.range(.07f,.73f)*glm::smoothstep(1.7f,6.f,std::abs(p.z)),true);
             }
-            mesh.finishBatch();
+            mesh.finishBatch(960.f);
         }
         for(int i=0;i<173;++i) {
             vec2 p=radial(i*2.4f)*rng.range(614,738);

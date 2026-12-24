@@ -156,6 +156,7 @@ struct Batch {
     vec3 center;
     float radius;
     bool stratus=false;
+    float mobileRange{}; // Optional distance to the nearest point of the bounding sphere
 };
 struct Spark {
     vec3 position;
@@ -169,7 +170,7 @@ struct Mesh {
     std::vector<Batch> batches;
     std::vector<Spark> sparks;
     uint32_t shadowIndexCount{};
-    void finishBatch();
+    void finishBatch(float mobileRange=0);
 };
 struct View {
     std::string_view name;

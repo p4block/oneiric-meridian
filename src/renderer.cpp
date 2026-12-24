@@ -1208,6 +1208,10 @@ uint32_t Renderer::State::renderScene(VkCommandBuffer cmd,std::span<const Camera
                     center.x=x+(r-center.y)*sinf(a);
                     center.y+=2.f*(r-center.y)*square(sinf(a*.5f));
                 }
+                if(mobileGraphics && batch.mobileRange>0) {
+                    vec3 delta=center-cameras[e].eye;
+                    if(dot(delta,delta)>square(batch.mobileRange+batch.radius)) continue;
+                }
                 bool inside=true;
                 for(auto& plane:planes[e])
                     if(dot(plane,vec4(center,1))<-(batch.radius+.25f)) { inside=false; break; }

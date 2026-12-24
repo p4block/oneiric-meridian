@@ -49,6 +49,9 @@ void checkGeometry(const World& world){
             uint32_t index=world.mesh.indices.at(i);
             const auto v=world.mesh.vertices.at(index);
             require(batch.stratus==(v.material==Stratus),"Mixed cloud and opaque geometry");
+            if(batch.mobileRange>0)
+                require(v.material==Brake || v.material==Shale || v.material==Rush || v.material==Chaff,
+                        "A detail cutoff would remove a landmark");
             auto check=[&](vec3 p){
                 require(glm::length(p-batch.center)<=batch.radius+.001f,"Unbounded or non-finite vertex");
             };
