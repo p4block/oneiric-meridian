@@ -30,6 +30,8 @@ float visibility(vec3 p,vec3 n) {
 float bankShadow(vec3 p) {
     // Look up the windward slope, on the same height field the walker
     // uses, for the contact shadow under the crumbling lip of the bank.
+    float dist=distance(p,eye);
+    if(dist>=175.) return 1.;
     float slope=0.;
     // Sample both ends at the same mip. Distant mesh vertices represent
     // the coarser rings and would otherwise cast shadows on themselves.
@@ -40,7 +42,7 @@ float bankShadow(vec3 p) {
         float h=landHeight(q,textureLod(relief,tileUV(q),0.));
         slope=max(slope,(h-y-.024)/t);
     }
-    return 1.-smoothstep(.112,.475,slope)*(1.-smoothstep(48.,175.,distance(p,eye)));
+    return 1.-smoothstep(.112,.475,slope)*(1.-smoothstep(48.,175.,dist));
 }
 vec2 windRows(vec2 p,vec2 rate) {
     return vec2(p.x*rate.x+p.y*ringRate(.042*rate.x),p.y*ringRate(rate.y));
@@ -203,6 +205,15 @@ void main(){
     vec3 p=worldPos;
     vec3 toEye=normalize(eye-p);
     vec3 geometric=cross(dFdx(p),dFdy(p));
+#ifdef WORLDS_MOBILE
+    // Keep the depth for the storm pass, but don't shade hidden material.
+    vec3 ray=viewRay(gl_FragCoord.xy/cam.resolution.xy);
+    float len=length(ray);
+    if(aerialDistance(len*(.048/max(gl_FragCoord.z,.000001)),ray.y/len)>veilEnd+6.) {
+        paint=vec4(0.,0.,0.,1.);
+        return;
+    }
+#endif
     if(dot(geometric,worldNorm)<0.) geometric=-geometric;
     vec3 facet=normalize(geometric+1.e-13*worldNorm);
     vec3 n=normalize(worldNorm+.26*facet);

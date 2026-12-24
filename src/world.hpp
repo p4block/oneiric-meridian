@@ -80,7 +80,7 @@ Texels makeStrata(uint32_t seed);
 Texels makeFissures(uint32_t seed);
 Texels makePanelMap(uint32_t seed);
 Texels makeFlowers(uint32_t seed);
-Texels makeCloudMap(uint32_t seed);
+Texels makeCloudMap(uint32_t seed,bool pairSlices=false);
 Texels makeEtching(uint32_t seed);
 Texels makeBrushMap(uint32_t seed);
 Texels makeOilMap(uint32_t seed);

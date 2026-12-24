@@ -1,5 +1,6 @@
 #include "world.hpp"
 #include "workers.hpp"
+#include "../shaders/cloud_grid.h"
 
 #include <glm/gtc/packing.hpp>
 #include <algorithm>
@@ -214,8 +215,8 @@ Terrain makeVesperTerrain(uint32_t seed) {
     return t;
 }
 
-Texels makeCloudMap(uint32_t seed) {
-    constexpr int n=mobileGraphics ? 80 : 128;
+Texels makeCloudMap(uint32_t seed,bool pairSlices) {
+    constexpr int n=mobileGraphics ? CLOUD_SIDE : 128;
     Texels tex(n,n,n);
     rows(n,[&](int z){
         for (int y=0; y<n; ++y) for (int x=0; x<n; ++x) {
@@ -228,7 +229,25 @@ Texels makeCloudMap(uint32_t seed) {
             tex.at(x,y,z) = glm::packUnorm4x8(vec4(density, b*.42f+c*.33f+d*.17f+e*.08f, a,e));
         }
     });
-    return tex;
+    if constexpr(!mobileGraphics) return tex;
+
+    // Keep the 3D field, but tile its slices in one cache-friendly 2D
+    // image. The one-pixel gutters wrap XY independently of adjacent tiles.
+    constexpr int pitch=CLOUD_SIDE+2;
+    static_assert(CLOUD_SIDE%CLOUD_COLUMNS==0);
+    Texels atlas(pitch*CLOUD_COLUMNS,pitch*(CLOUD_SIDE/CLOUD_COLUMNS));
+    for(int z=0;z<n;++z) {
+        int left=z%CLOUD_COLUMNS*pitch,top=z/CLOUD_COLUMNS*pitch;
+        for(int y=0;y<pitch;++y) for(int x=0;x<pitch;++x) {
+            int u=(x+n-1)%n,v=(y+n-1)%n;
+            uint32_t value=tex.at(u,v,z);
+            // The meadow only needs R and G. Store the next slice in BA
+            // so one filtered read supplies all eight trilinear samples.
+            if(pairSlices) value=(value&0xffffu)|(tex.at(u,v,(z+1)%n)<<16);
+            atlas.at(left+x,top+y)=value;
+        }
+    }
+    return atlas;
 }
 
 // A warped cellular stone, crevices and growing clumps. Bake gradient and

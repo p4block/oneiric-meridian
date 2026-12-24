@@ -1,6 +1,7 @@
 #include "world.hpp"
 #include "frame_pacer.hpp"
 #include "resolution.hpp"
+#include "../shaders/cloud_grid.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -13,6 +14,24 @@ void require(bool condition,const char* why) {
     if(!condition) throw std::runtime_error(why);
 }
 bool close(float a,float b,float tolerance=1e-4f) { return std::abs(a-b)<tolerance; }
+void checkCloudAtlas(){
+    if constexpr(!mobileGraphics) return;
+    constexpr int n=CLOUD_SIDE,pitch=n+2;
+    auto rgba=makeCloudMap(671);
+    auto paired=makeCloudMap(671,true);
+    for(auto image:{&rgba,&paired}) {
+        require(image->width==pitch*CLOUD_COLUMNS && image->height==pitch*(n/CLOUD_COLUMNS)
+                && image->depth==1,"Invalid cloud atlas dimensions");
+    }
+    auto read=[](Texels& image,int x,int y,int z) {
+        return image.at(z%CLOUD_COLUMNS*pitch+x+1,z/CLOUD_COLUMNS*pitch+y+1);
+    };
+    for(int z=0;z<n;z++) for(int y=-1;y<=n;y++) for(int x=-1;x<=n;x++) {
+        uint32_t a=read(rgba,x,y,z),b=read(rgba,x,y,(z+1)%n);
+        require(a==read(rgba,(x+n)%n,(y+n)%n,z),"Cloud atlas gutter does not wrap");
+        require(read(paired,x,y,z)==((a&0xffffu)|(b<<16)),"Cloud slices out of order");
+    }
+}
 void step(Pilot& p,const World& world,Input input,int frames,int rate){
     for(int i=0;i<frames;++i) {
         p.advance(world,input,1.f/rate);
@@ -541,6 +560,7 @@ int main(){
         checkGeometry(vespers);
         checkProjection(vespers);
         checkVespers(vespers);
+        checkCloudAtlas();
         checkPacing();
         checkScaling();
         std::cout<<"Geometry, projection, motion, collision, frame pacing and frame budget OK\n";

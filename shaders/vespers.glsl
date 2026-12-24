@@ -4,6 +4,14 @@ const uint menhir=53u, shale=54u, rush=55u, chaff=56u, cowl=57u, silt=58u;
 const vec3 coal=vec3(.034,.042,.034);
 const vec3 bone=vec3(.983,.952,.794);
 
+// The veil replaces the surface completely at this range. Use the same
+// ray in the material and atmosphere passes, including curved terrain.
+const float veilEnd=463.;
+float aerialDistance(float dist,float rayY) {
+    float altitude=smoothstep(18.,174.,eye.y)*min(3.24,.0059*max(eye.y,0.));
+    return dist/(1.+altitude*smoothstep(-.04,.64,-rayY));
+}
+
 // Snap the crosswind frequency to whole repeats around the habitat.
 // Both ends of the unwrapped height field then carry the same pigment.
 float ringRate(float f) {

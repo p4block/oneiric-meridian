@@ -33,8 +33,12 @@ bool ShadingRate::enable(VkInstance instance,VkPhysicalDevice gpu,VkDeviceCreate
             VkPhysicalDeviceFragmentDensityMapPropertiesEXT limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_PROPERTIES_EXT};
             VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&limits};
             vkGetPhysicalDeviceProperties2(gpu,&props);
-            tile=limits.maxFragmentDensityTexelSize;
-            if(!tile.width || !tile.height) return false;
+            // At 752 pixels per eye, the Adreno 650 maximum of 256
+            // gives only three texels across. The protected region can
+            // then cover the whole frame. Keep a fine, bounded map.
+            auto lo=limits.minFragmentDensityTexelSize,hi=limits.maxFragmentDensityTexelSize;
+            if(!lo.width || !lo.height || lo.width>hi.width || lo.height>hi.height) return false;
+            tile={std::clamp(16u,lo.width,hi.width),std::clamp(16u,lo.height,hi.height)};
             format=VK_FORMAT_R8G8_UNORM;
             usage=VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT;
             layout=VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;

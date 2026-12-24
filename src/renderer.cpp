@@ -627,7 +627,7 @@ void Renderer::State::upload() {
     std::future<Texels> patina;
     if(!festival()) patina=std::async(std::launch::async,vespers()?makeStrata:makePanelMap,seed+718);
     auto stone=std::async(std::launch::async,makeRockMap,seed+675);
-    auto air=std::async(std::launch::async,makeCloudMap,seed+917);
+    auto air=std::async(std::launch::async,makeCloudMap,seed+917,meadow());
     std::future<Texels> cracks;
     if(vespers()) cracks=std::async(std::launch::async,makeFissures,seed+83);
     std::future<PowderField> powder;
@@ -674,7 +674,10 @@ void Renderer::State::upload() {
         } else detailMap=map(meridian()?makeBrushMap(seed+37):flooded()?makeEtching(seed+37):makeFlowers(seed+37));
         panelMap=map(patina.get());
     }
-    clouds=map(air.get());
+    {
+        auto wind=air.get();
+        clouds=texture(cmd,wind.data.data(),wind.width,wind.height,wind.depth,sceneFormat,false);
+    }
     rockMap=map(stone.get());
 
     VkMemoryBarrier uploaded{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -1254,7 +1257,8 @@ FrameUniforms Renderer::State::uniforms(const Camera& camera,float time,const Ov
         camera.projection(aspect),previous,vec4(camera.eye,time),
         vec4(camera.right,tan.x),vec4(camera.up,tan.y),vec4(camera.forward,camera.shift),
         vec4(sceneSize.width,sceneSize.height,extent.width,extent.height),
-        vec4(historyWeight,config.grain,sharpness,linearOutput?1.f:0.f),vec4(jitter,float(frameNumber%64),camera.shiftX),
+        vec4(historyWeight,mobileGraphics ? float(config.foveated) : config.grain,sharpness,linearOutput?1.f:0.f),
+        vec4(jitter,float(frameNumber%64),camera.shiftX),
         vec4(area,previousArea)
     };
     if(overlay) {

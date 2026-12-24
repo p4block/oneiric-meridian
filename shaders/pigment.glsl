@@ -43,7 +43,7 @@ vec4 integratePowder(vec3 d,float dist,out float parallax) {
         vec4 wind=windField(p*.063-breeze)-.5;
         vec4 wisp=windField(p*.192-breeze*2.9+wind.rgb*.109)-.5;
         vec3 curl=clamp(wind.gbr*vec3(4.6,3.2,3.8)+wisp.brg*1.38,-1.65,1.65);
-        vec4 hint=sampleVolume(pigments,(p-lo+curl)/span,false);
+        vec4 hint=sampleVolume(pigments,(p-lo+curl)/span);
         float roughness=wind.r*.71+wind.a*.16+wisp.r*.41+wisp.a*.12;
         float density=max(hint.a*(1.+roughness*2.)-.127+roughness*.77,0.);
         density*=smoothstep(.006,.091,hint.a);

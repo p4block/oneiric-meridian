@@ -165,7 +165,7 @@ vec3 sandstorm(vec3 base,vec3 d,float dist,float aerial,vec3 farTint) {
     c=dust+c*weight;
     c=mix(c,gold,.461*halo*(1.-smoothstep(31.,99.,p.y)));
     c=mix(c,farTint,.52*halo*smoothstep(69.,151.,dist));
-    return mix(c,farTint,smoothstep(226.,463.,aerial));
+    return mix(c,farTint,smoothstep(226.,veilEnd,aerial));
 }
 
 // In flight the eye can enter the body of the storm. Evaluate this
@@ -218,8 +218,7 @@ void main(){
     float dist=length(ray)*(.048/max(raw,.000001));
     vec3 farTint=distanceColor(d);
     vec3 c;
-    float altitude=smoothstep(18.,174.,eye.y)*min(3.24,.0059*max(eye.y,0.));
-    float aerial=dist/(1.+altitude*smoothstep(-.04,.64,-d.y));
+    float aerial=aerialDistance(dist,d.y);
     if(aerial>470.){
         c=mix(farTint,storm(d,farTint),smoothstep(470.,920.,aerial));
         if(raw<=0.) c+=base;

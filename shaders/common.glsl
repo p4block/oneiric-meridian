@@ -11,7 +11,7 @@ struct CameraData {
     vec4 upTanY;
     vec4 forwardShift;
     vec4 resolution; // scene pixels, output pixels
-    vec4 options;    // history weight, grain strength, sharpening, sRGB surface
+    vec4 options;    // history weight, grain (mobile: foveation), sharpening, sRGB surface
     vec4 jitter;     // current jitter in NDC, frame number and horizontal shift
     vec4 activeArea; // Current and previous viewport fractions
     vec4 uiRect,uiEffects;
@@ -34,25 +34,41 @@ layout(binding=1) uniform sampler2D elevations;
 layout(binding=2) uniform sampler2D relief;
 layout(binding=3) uniform sampler2D rocks;
 #ifdef WORLDS_MOBILE
+#include "cloud_grid.h"
+// The Quarter's dye and lighting fields clamp at the volume boundary.
 #define Volume sampler2DArray
-// Adreno 650 filters 2D slices much faster than the equivalent 3D taps.
-// Interpolate adjacent slices explicitly, wrapping noise but clamping dye.
-vec4 sampleVolume(Volume field,vec3 p,bool wrap) {
-    float size=float(textureSize(field,0).z);
-    float z=p.z*size-.5;
+vec4 sampleVolume(Volume field,vec3 p) {
+    float z=p.z*float(textureSize(field,0).z)-.5;
     float a=floor(z),b=a+1.;
-    if(wrap) {
-        a=mod(a,size);
-        b=mod(b,size);
-    }
     return mix(textureLod(field,vec3(p.xy,a),0.),textureLod(field,vec3(p.xy,b),0.),fract(z));
+}
+
+// XY wraps in each tile's gutter. At the final slice the repeat sampler
+// wraps the next tile row to the first one.
+layout(binding=5) uniform sampler2D vapour;
+vec2 cloudUV(float slice,vec2 local) {
+    const vec2 grid=vec2(CLOUD_COLUMNS,CLOUD_SIDE/CLOUD_COLUMNS);
+    vec2 cell=vec2(mod(slice,grid.x),floor(slice/grid.x));
+    return (cell+local)/grid;
+}
+vec4 windField(vec3 p) {
+    const float n=float(CLOUD_SIDE);
+    vec2 local=(fract(p.xy)*n+1.)/(n+2.);
+    float z=fract(p.z-.5/n)*n;
+    vec4 a=textureLod(vapour,cloudUV(floor(z),local),0.);
+#ifdef PAIRED_CLOUD_SLICES
+    return vec4(mix(a.xy,a.zw,fract(z)),0.,0.);
+#else
+    vec4 b=textureLod(vapour,cloudUV(floor(z)+1.,local),0.);
+    return mix(a,b,fract(z));
+#endif
 }
 #else
 #define Volume sampler3D
-vec4 sampleVolume(Volume field,vec3 p,bool wrap) { return textureLod(field,p,0.); }
-#endif
+vec4 sampleVolume(Volume field,vec3 p) { return textureLod(field,p,0.); }
 layout(binding=5) uniform Volume vapour;
-vec4 windField(vec3 p) { return sampleVolume(vapour,p,true); }
+vec4 windField(vec3 p) { return sampleVolume(vapour,p); }
+#endif
 layout(binding=11) uniform sampler2DShadow shade;
 float sunVisibility(vec3 position,vec3 normal) {
     vec3 st=(cam.lightClip*vec4(position+normal*.19,1.)).xyz;

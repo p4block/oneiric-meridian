@@ -1,4 +1,5 @@
 #version 460
+#define PAIRED_CLOUD_SLICES
 #include "common.glsl"
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 paint;
@@ -90,7 +91,7 @@ void main(){
     vec3 pos=eye+ray*(.048/max(raw,.000001));
     float dist=length(pos-eye);
     vec3 color;
-    if(raw<=0.){
+    if(raw<=0. || dist>=1850.){
         color=sky(d);
     } else {
         vec3 base=texelFetch(scene,pixel,0).rgb;
