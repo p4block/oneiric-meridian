@@ -9,8 +9,9 @@ namespace worlds {
 // compilation and a single slow submission do not change the picture.
 class Resolution {
 public:
-    void reset(float maximum,float targetHz) {
+    void reset(float maximum,float targetHz,float initial=0.f) {
         ceiling=active=maximum;
+        if(targetHz>0 && initial>0) active=std::min(maximum,std::max(.5f,initial));
         target=targetHz;
         count=0;
         headroom=0;

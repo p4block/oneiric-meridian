@@ -278,6 +278,11 @@ struct Renderer::State {
     bool meridian() const { return world->environment==Environment::Meridian; }
     bool vespers() const { return world->environment==Environment::Vespers; }
     bool terrain() const { return meadow() || vespers(); }
+    void resetResolution() {
+        // Avoid several slow frames on the first view and at world changes.
+        // Keep the full output allocation and the user's adaptive ceiling.
+        resolution.reset(config.scale,config.targetHz,mobileGraphics && stereo ? .625f : 0.f);
+    }
     VkExtent2D scaledExtent(float scale) const {
         return {std::max(1u,uint32_t(std::round(extent.width*scale))),
                 std::max(1u,uint32_t(std::round(extent.height*scale)))};
@@ -1565,7 +1570,7 @@ Renderer::Renderer(SDL_Window* window,const World& world,RenderSettings settings
     state->stereo=stereo;
     state->world=&world;
     state->config=settings;
-    state->resolution.reset(settings.scale,settings.targetHz);
+    state->resetResolution();
     state->init();
 }
 Renderer::~Renderer()=default;
@@ -1582,7 +1587,7 @@ void Renderer::setWorld(const World& world) {
     s.historyValid=false;
     s.ripples={};
     s.timings={};
-    s.resolution.reset(s.config.scale,s.config.targetHz);
+    s.resetResolution();
 }
 void Renderer::resize(int width,int height,float scale) {
     auto& c=state->config;
@@ -1591,7 +1596,7 @@ void Renderer::resize(int width,int height,float scale) {
     c.width=width;
     c.height=height;
     c.scale=scale;
-    state->resolution.reset(scale,c.targetHz);
+    state->resetResolution();
 }
 void Renderer::resetHistory(){ state->historyValid=false; }
 void Renderer::ripple(vec2 position,float time) {
@@ -1601,7 +1606,7 @@ void Renderer::ripple(vec2 position,float time) {
 }
 void Renderer::setTarget(float hz){
     state->config.targetHz=hz;
-    state->resolution.reset(state->config.scale,hz);
+    state->resetResolution();
 }
 float Renderer::activeScale() const { return state->resolution.scale(); }
 glm::ivec2 Renderer::renderSize() const {

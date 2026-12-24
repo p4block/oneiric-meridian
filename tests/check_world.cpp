@@ -537,7 +537,13 @@ void checkScaling() {
     require(r.scale()==.5f,"Resolution did not hit lower bound");
     for(int i=0;i<1296;++i) r.sample(.95,.25);
     require(r.scale()==1.f,"Resolution never recovered");
-    r.reset(.8f,0.f);
+    r.reset(1.f,84.f,.625f);
+    require(r.scale()==.625f,"Adaptive startup lost its initial scale");
+    for(int i=0;i<1000;++i) r.sample(3.,1.);
+    require(r.scale()==1.f,"Startup scale limited adaptive recovery");
+    r.reset(.55f,84.f,.625f);
+    require(r.scale()==.55f,"Startup exceeded the chosen ceiling");
+    r.reset(.8f,0.f,.625f);
     for(int i=0;i<72;++i) r.sample(190.,12.);
     require(r.scale()==.8f,"Fixed scale changed");
 }
