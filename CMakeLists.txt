@@ -76,7 +76,7 @@ endif()
 # Embed the shaders so the executable can be run from any working directory.
 set(view_shaders solid.vert solid.frag ground.vert ground.frag glow.vert flora.vert
                  afterimage.vert afterimage.frag festival.vert festival.frag meridian.vert meridian.frag
-                 vespers.vert vespers.frag waste.vert)
+                 stratus.vert stratus.frag vespers.vert vespers.frag waste.vert)
 set(shader_header "")
 foreach(shader IN LISTS view_shaders)
     list(APPEND stereo_shaders "mv_${shader}")

@@ -233,7 +233,7 @@ struct Renderer::State {
     std::vector<Image> maps;
     size_t mapIndex{};
     std::vector<Pass> passes;
-    VkPipeline shadowPipeline{},solid{},ground{},waste{},flora{},glow{},atmosphere{},finishPass{};
+    VkPipeline shadowPipeline{},solid{},stratus{},ground{},waste{},flora{},glow{},atmosphere{},finishPass{};
     VkPipeline pigmentPass{};
     Image powderLayer{};
     VkExtent2D powderSize{};
@@ -919,6 +919,10 @@ void Renderer::State::buildPipelines(){
         atmosphere=pipeline(spv::screen_vert,spv::tempest_frag,airPass());
     } else if(meridian()) {
         solid=pipeline(SCENE_SHADER(meridian_vert),SCENE_SHADER(meridian_frag),scenePass(),false,attrs,sizeof(Vertex));
+        // Only the cloudbanks need fragment discard. Let the opaque city
+        // use early depth rejection even when flying through the clouds.
+        VkVertexInputAttributeDescription skyAttrs[]={attrs[0],attrs[1],attrs[3]};
+        stratus=pipeline(SCENE_SHADER(stratus_vert),SCENE_SHADER(stratus_frag),scenePass(),false,skyAttrs,sizeof(Vertex));
         atmosphere=pipeline(spv::screen_vert,spv::azure_frag,airPass());
     } else if(festival()) {
         solid=pipeline(SCENE_SHADER(festival_vert),SCENE_SHADER(festival_frag),scenePass(),false,attrs,sizeof(Vertex));
@@ -1164,6 +1168,16 @@ uint32_t Renderer::State::renderScene(VkCommandBuffer cmd,std::span<const Camera
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,solid);
     vkCmdBindVertexBuffers(cmd,0,1,&solidVertices.handle,&offset);
     vkCmdBindIndexBuffer(cmd,solidIndices.handle,0,VK_INDEX_TYPE_UINT32);
+    // Keep fine-grained culling, then join contiguous visible ranges with
+    // the same material pipeline and reflection instances, in mesh order.
+    VkPipeline bound=solid;
+    uint32_t first=0,count=0,instances=0,firstInstance=0;
+    auto flush=[&] {
+        if(!count) return;
+        vkCmdDrawIndexed(cmd,count,instances,first,0,firstInstance);
+        ++draws;
+        count=0;
+    };
     for(const auto& batch:world->mesh.batches) {
         // A batch visible to either eye must survive culling. Vespers
         // bends the terrain relative to each eye's own tangent plane.
@@ -1187,11 +1201,23 @@ uint32_t Renderer::State::renderScene(VkCommandBuffer cmd,std::span<const Camera
         // Real structures occlude it in the same depth buffer.
         bool direct=visible(batch.center);
         bool reflection=flooded() && visible(batch.center*vec3(1,-1,1));
-        if(direct || reflection) {
-            vkCmdDrawIndexed(cmd,batch.indexCount,direct+reflection,batch.firstIndex,0,direct ? 0 : 1);
-            ++draws;
+        if(!direct && !reflection) continue;
+        auto next=batch.stratus ? stratus : solid;
+        uint32_t copies=direct+reflection,start=direct ? 0 : 1;
+        if(next!=bound || first+count!=batch.firstIndex || instances!=copies || firstInstance!=start)
+            flush();
+        if(next!=bound) {
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,next);
+            bound=next;
         }
+        if(!count) {
+            first=batch.firstIndex;
+            instances=copies;
+            firstInstance=start;
+        }
+        count+=batch.indexCount;
     }
+    flush();
     if(meadow() && std::any_of(cameras.begin(),cameras.end(),[&](const auto& camera) {
         return camera.eye.y-world->ground.height(xz(camera.eye))<42.f;
     })) {
@@ -1462,10 +1488,11 @@ void Renderer::State::init() {
 }
 void Renderer::State::releaseWorld() {
     vkDestroyPipeline(device,solid,nullptr);
+    vkDestroyPipeline(device,stratus,nullptr);
     vkDestroyPipeline(device,waste,nullptr);
     vkDestroyPipeline(device,atmosphere,nullptr);
     vkDestroyPipeline(device,pigmentPass,nullptr);
-    solid=waste=atmosphere=pigmentPass=VK_NULL_HANDLE;
+    solid=stratus=waste=atmosphere=pigmentPass=VK_NULL_HANDLE;
     powderLayer.destroy(device);
     for(auto* b : {&solidVertices,&solidIndices,&sparks}) b->destroy(device);
     for(auto* img : {&elevation,&detailMap,&relief,&rockMap,&panelMap,&clouds,&pigments}) img->destroy(device);

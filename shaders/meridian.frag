@@ -211,21 +211,6 @@ void main(){
     if(kind==45u) {
         c=field(p,n,dist,sun);
         tag=.063;
-    } else if(kind==47u) {
-        if(dot(n,eye-p)<-.07*dist) discard;
-        if(dist<157.){
-            float wash=windField(p*.00162+time*.0005).r;
-            if(dist<27.+121.*wash+14.*hash12(gl_FragCoord.xy+cam.jitter.z)) discard;
-        }
-        float cloudShade=smoothstep(-.7,.74,dot(n,cam.sun.xyz));
-        float shade=smoothstep(.08,.64,cloudShade)+smoothstep(-2.,126.,p.y);
-        vec2 st=(p.xy+p.z*vec2(.87,.41))*.0043;
-        vec4 hatch=textureLod(etching,st,0.);
-        float wisps=smoothstep(.47,.81,hatch.g*.84+hatch.a*.43);
-        vec3 billow=pearl+vec3(.076,.053,.024)*(shade-1.6)*(.32+.68*nearby);
-        billow-=vec3(.13,.092,.063)*wisps*(1.-smoothstep(-.4,.74,n.y));
-        c=mix(billow,vec3(1.),coast*(1.-.41*nearby));
-        tag=.988;
     } else if(kind==46u) {
         if(tint.z>.95) c=vec3(.028,.039,.068)*(.72+.4*max(n.y,0.));
         else if(tint.z>.48) c=mix(vec3(.037,.069,.142),vec3(.107,.184,.198),step(.64,tint.y));
@@ -262,9 +247,7 @@ void main(){
             if(fleck.b>.61) c=pearl;
         } else c=city(p,n,st,brush,nearby,coast,illumination,pixel);
     }
-    if(kind!=47u) {
-        float haze=smoothstep(1750.,5400.,dist);
-        c=mix(c,vec3(.318,.714,.934),haze*.63);
-    }
+    float haze=smoothstep(1750.,5400.,dist);
+    c=mix(c,vec3(.318,.714,.934),haze*.63);
     paint=vec4(c,tag);
 }

@@ -155,6 +155,7 @@ struct Batch {
     uint32_t firstIndex, indexCount;
     vec3 center;
     float radius;
+    bool stratus=false;
 };
 struct Spark {
     vec3 position;

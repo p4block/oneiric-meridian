@@ -960,6 +960,7 @@ class Meridian : public Geometry {
             }
         }
         mesh.finishBatch();
+        mesh.batches.back().stratus=true;
         mesh.batches.back().radius+=19;
     }
 

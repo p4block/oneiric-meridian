@@ -23,12 +23,6 @@ void main(){
     } else if(material==46u && paint.z>.6 && paint.z<.8) {
         float wind=sin(pos.x*1.14+time*2.7+pos.z*.58)+.31*sin(time*4.4+pos.z*.81);
         worldPos.x+=wind*.31*st.y;
-    } else if(material==47u) {
-        float phase=paint.y*83.;
-        float swell=sin(time*.053+phase)+.56*sin(pos.x*.087+pos.y*.119+pos.z*.097+time*.076);
-        worldPos+=vec3(11.*sin(phase+time*.018),0,6.*cos(phase+time*.021));
-        float scale=smoothstep(4.,118.,abs(pos.y));
-        worldPos+=normal.xyz*(swell*3.04)*scale;
     } else if(material==48u) {
         float t=time*(.18+paint.y*.07)+paint.y*63.;
         float wing=sin(t*39.)*smoothstep(.38,.66,sin(t*4.));

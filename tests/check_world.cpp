@@ -48,6 +48,7 @@ void checkGeometry(const World& world){
         for(size_t i=first;i<first+batch.indexCount;++i) {
             uint32_t index=world.mesh.indices.at(i);
             const auto v=world.mesh.vertices.at(index);
+            require(batch.stratus==(v.material==Stratus),"Mixed cloud and opaque geometry");
             auto check=[&](vec3 p){
                 require(glm::length(p-batch.center)<=batch.radius+.001f,"Unbounded or non-finite vertex");
             };
