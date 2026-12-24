@@ -47,7 +47,7 @@ Launch **Oneiric Meridian** from the headset’s app library on subsequent runs.
 
 Click the **left stick** to pause, click the **right stick** once, then click the **left stick** to resume. Repeat to hide the overlay. Clicking the right stick during play recenters your view.
 
-**Render** is the current scene resolution in pixels per eye. **Output** is the image size submitted to OpenXR per eye. At 1504 × 1504 output, the scene now starts at 1504 × 1504 and can drop to 752 × 752 under sustained load. The percentage is the scale along each axis. GPU time covers both eyes together.
+**Render** is the current scene resolution in pixels per eye. **Output** is the image size submitted to OpenXR per eye. With the PICO 4’s recommended 1504 × 1504 output, the scene starts at 940 × 940 and can adapt between 752 × 752 and 1504 × 1504. The percentage is the scale along each axis. GPU time covers both eyes together.
 
 **Fixed foveation** keeps full shading density near the center at the current scene scale. **Uniform** means the driver is shading the entire view at the same rate. **GSR** appears when Snapdragon Game Super Resolution is enlarging the scene. **1:1** means the scene already matches the output. The guide and stats always draw at output resolution.
 
@@ -75,21 +75,23 @@ The `scale` extra sets the maximum scale for that launch. See the [field guide](
 
 For a repeatable comparison, keep the same viewpoint and head pose, disable adaptive resolution and change one switch at a time. Let each run exit before starting the next. To reproduce the previous rendering settings, use `--ef scale 0.875 --ez foveated false --ez gsr false --ez multiview false`.
 
-The startup log shows the supported rendering path, eye buffer recommendations and limits, and refresh rates when available. `GPU pair` breaks down geometry, atmosphere and final processing in milliseconds. A frame-limited run reports the median and 95th percentile GPU time for up to 8192 pairs after a 32-frame warmup. See [stereo rendering and benchmarks](../docs/stereo.md) for the PC test.
+The startup log shows the supported rendering path, eye buffer recommendations and limits, and refresh rates when available. `GPU pair` breaks down geometry, atmosphere and final processing in milliseconds. A frame-limited run reports the median and 95th percentile GPU time for up to 8192 pairs after a 32-frame warmup. See [stereo rendering and benchmarks](../docs/stereo.md) for measurements on the PICO and PC.
 
 ## Benchmark over USB with the display asleep
 
 After the first build, quit the game, leave USB debugging connected and run
 
 ```sh
-./android/bench.sh --csv captures/uniform.csv --scale .5 --gsr
-./android/bench.sh --csv captures/foveated.csv --scale .5 --gsr --foveated
-./android/bench.sh --csv captures/both.csv --scale .5 --gsr --foveated --multiview
+./android/bench.sh --csv captures/uniform.csv --pico4 --vary-scale --scale .5 --frames 64 --gsr
+./android/bench.sh --csv captures/foveated.csv --pico4 --vary-scale --scale .5 --frames 64 --gsr --foveated
+./android/bench.sh --csv captures/both.csv --pico4 --vary-scale --scale .5 --frames 64 --gsr --foveated --multiview
 ```
 
 The script builds a separate ARM64 executable, runs it in a temporary directory on the headset, pulls the results to the PC and removes the temporary files. It leaves the installed APK alone. Each run uses the real Vulkan renderer with repeatable eye poses and scene animation across all 25 viewpoints. Flags are opt-in. The output defaults to 1504 × 1504 per eye. GPU time covers both eyes, excluding the OpenXR compositor, tracking, UI and frame pacing. Use the in-app test above to check actual frame delivery.
 
-For a quick check, add `--world long-quiet --view 1 --frames 64`. Add `--capture captures/eyes` for a lossless RGBA PAM file per eye and view, taken after timing. Use `--motion` for a moving camera or `--vary-scale` to exercise resolution changes during warmup with full-size backing images.
+Use `--pico4` for the measured PICO 4 frusta and `--vary-scale` to change resolution during warmup while keeping the same full-size images as the adaptive app. Timing starts at the requested scale. Omitting `--vary-scale` allocates smaller images at reduced scales, which can change how Adreno groups shading tiles.
+
+For a quick check, add `--world long-quiet --view 1`. Add `--capture captures/eyes` for a lossless RGBA PAM file per eye and view, taken after timing. Use `--motion` for a synthetic turn with translation and canted eye projections.
 
 ## How it fits together
 
