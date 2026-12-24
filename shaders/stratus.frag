@@ -14,7 +14,7 @@ void main(){
     if(dot(n,eye-p)<-.07*dist) discard;
     if(dist<157.){
         float wash=windField(p*.00162+time*.0005).r;
-        if(dist<27.+121.*wash+14.*hash12(gl_FragCoord.xy+cam.jitter.z)) discard;
+        if(dist<27.+121.*wash+14.*hash12(gl_FragCoord.xy-cam.viewportOrigin.xy+cam.jitter.z)) discard;
     }
     float cloudShade=smoothstep(-.7,.74,dot(n,cam.sun.xyz));
     float shade=smoothstep(.08,.64,cloudShade)+smoothstep(-2.,126.,p.y);

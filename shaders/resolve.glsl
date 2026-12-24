@@ -1,7 +1,8 @@
 // A coarse fragment can straddle the last column of an odd-sized
 // viewport. Keep depth and material reads inside the active scene.
 ivec2 scenePixel() {
-    return min(ivec2(gl_FragCoord.xy),ivec2(cam.resolution.xy)-1);
+    ivec2 start=ivec2(cam.viewportOrigin.xy);
+    return clamp(ivec2(gl_FragCoord.xy),start,start+ivec2(cam.resolution.xy)-1);
 }
 
 // The environments share the temporal history format and reprojection.
@@ -15,7 +16,7 @@ vec4 resolveFrame(vec3 color,vec3 pos,vec2 uv) {
         if(last.w>.0 && all(greaterThan(sampleUV,vec2(0))) && all(lessThan(sampleUV,vec2(1)))) {
             vec2 halfTexel=.5*cam.activeArea.xy/cam.resolution.xy;
             vec2 histUV=clamp(sampleUV*cam.activeArea.zw,halfTexel,cam.activeArea.zw-halfTexel);
-            vec4 old=textureLod(history,histUV,0.);
+            vec4 old=textureLod(history,histUV+cam.viewportOrigin.zw,0.);
             float delta=log2(max(last.w,.01))-old.a;
             float rejected=smoothstep(.043,.16,abs(delta));
             float motion=length((sampleUV-uv)*cam.resolution.xy);

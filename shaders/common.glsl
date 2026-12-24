@@ -14,6 +14,7 @@ struct CameraData {
     vec4 options;    // history weight, grain (mobile: foveation), sharpening, sRGB surface
     vec4 jitter;     // current jitter in NDC, frame number and horizontal shift
     vec4 activeArea; // Current and previous viewport fractions
+    vec4 viewportOrigin; // Scene origin in pixels, previous history origin in UV
     vec4 uiRect,uiEffects;
     mat4 lightClip;
     vec4 sun; // XYZ direction and environment index

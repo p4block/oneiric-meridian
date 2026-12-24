@@ -35,7 +35,7 @@ vec3 sgsr(vec2 pixel) {
     if(any(lessThan(origin,vec2(1,2))) ||
        any(greaterThan(origin,cam.resolution.xy-vec2(3,2)))) return rgb;
     vec2 stepUV=cam.activeArea.xy/cam.resolution.xy;
-    vec2 st=origin*stepUV;
+    vec2 st=(origin+cam.viewportOrigin.xy)*stepUV;
     vec4 l=textureGather(resolved,st,1);
     float edge=abs(l.z-l.y)+abs(rgb.g-l.y)+abs(rgb.g-l.z);
     if(edge<=4./255.) return rgb;

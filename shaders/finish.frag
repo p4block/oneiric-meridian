@@ -6,8 +6,8 @@ layout(location=0) out vec4 paint;
 layout(binding=10) uniform sampler2D interfaceLayer;
 layout(binding=9) uniform sampler2D resolved;
 vec3 at(vec2 pixel) {
-    vec2 st=clamp(pixel,vec2(.5),cam.resolution.xy-.5)*cam.activeArea.xy/cam.resolution.xy;
-    return textureLod(resolved,st,0.).rgb;
+    vec2 st=clamp(pixel,vec2(.5),cam.resolution.xy-.5)+cam.viewportOrigin.xy;
+    return textureLod(resolved,st*cam.activeArea.xy/cam.resolution.xy,0.).rgb;
 }
 
 #ifdef WORLDS_MOBILE

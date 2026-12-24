@@ -20,6 +20,14 @@ struct Foveation {
         }
     }
 
+    // At half scale a top-left viewport puts the optical center on the
+    // intersection of four large Adreno tiles. All four then run at full
+    // density. Inset by a quarter of the spare space, aligned to 16 pixels,
+    // to put the protected area inside a tile instead. No extra allocation.
+    static constexpr int inset(uint32_t capacity,uint32_t active) {
+        return int((capacity-active+32)/64)*16;
+    }
+
     // One bit per axis uses the Vulkan fragment shading rate encoding.
     // 0 = full, 1 = 1x2, 4 = 2x1, 5 = 2x2. Never coarsen the inner
     // ~23 degrees. Reduce one axis first, then both beyond ~37 degrees.

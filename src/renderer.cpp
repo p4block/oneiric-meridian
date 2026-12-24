@@ -132,7 +132,7 @@ void transition(VkCommandBuffer cmd, Image& image,VkImageLayout to) {
 struct FrameUniforms {
     mat4 clip,lastClip;
     vec4 eyeTime,rightTanX,upTanY,forwardShift;
-    vec4 resolution,options,jitter,activeArea;
+    vec4 resolution,options,jitter,activeArea,viewportOrigin;
     vec4 uiRect,uiEffects;
     mat4 lightClip;
     vec4 sun;
@@ -141,7 +141,7 @@ struct FrameUniforms {
     vec4 cylinder;
     vec4 panelRight,panelUp,panelForward;
 };
-static_assert(sizeof(FrameUniforms)==592);
+static_assert(sizeof(FrameUniforms)==608);
 
 struct Eye {
     VkDescriptorSet set{};
@@ -239,6 +239,7 @@ struct Renderer::State {
     VkExtent2D powderSize{};
     VkSampler comparator{},linear{},repeat{},nearest{},anisotropic{};
     VkExtent2D extent{},sceneSize{},capacity{},shadowExtent{};
+    VkOffset2D sceneOrigin{};
     Resolution resolution;
     float allocatedScale{};
     VkFormat outputFormat=sceneFormat;
@@ -259,6 +260,7 @@ struct Renderer::State {
         mat4 previous{1};
         float previousArc{};
         vec2 previousArea{1.f};
+        vec2 previousOrigin{};
     } lenses[2];
     std::array<vec4,8> ripples{};
     size_t nextRipple{};
@@ -279,6 +281,13 @@ struct Renderer::State {
     VkExtent2D scaledExtent(float scale) const {
         return {std::max(1u,uint32_t(std::round(extent.width*scale))),
                 std::max(1u,uint32_t(std::round(extent.height*scale)))};
+    }
+    bool adrenoDensity() const {
+        return rate.format==VK_FORMAT_R8G8_UNORM && properties.vendorID==0x5143;
+    }
+    VkOffset2D viewportOrigin(VkExtent2D size) const {
+        if(!adrenoDensity()) return {};
+        return {Foveation::inset(capacity.width,size.width),Foveation::inset(capacity.height,size.height)};
     }
     void updateTargets();
     void uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cameras);
@@ -954,11 +963,16 @@ void Renderer::State::uploadMaps(VkCommandBuffer cmd,std::span<const Camera> cam
     auto src=buffer(maps.size()*stride,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,true);
     for(size_t i=0;i<maps.size();++i) {
         auto size=scaledExtent(std::min(allocatedScale,.5f+float(i)/32.f));
+        auto origin=viewportOrigin(size);
+        vec2 offset=vec2(origin.x,origin.y)/vec2(size.width,size.height);
         vec2 tile=vec2(rate.tile.width,rate.tile.height)/vec2(size.width,size.height);
         auto dst=static_cast<uint8_t*>(src.mapped)+i*stride;
         for(uint32_t y=0;y<mapSize.height;++y) for(uint32_t x=0;x<mapSize.width;++x) {
-            uint8_t mask=pattern.rate((vec2(x,y)+.5f)*tile,tile*.5f);
+            uint8_t mask=pattern.rate((vec2(x,y)+.5f)*tile-offset,tile*.5f);
             if(density) {
+                // Adreno 650 groups density texels into large tiles. The
+                // intermediate ring would keep most tiles at full rate.
+                if(adrenoDensity() && mask) mask=5;
                 auto [dx,dy]=Foveation::density(mask);
                 *dst++=dx;
                 *dst++=dy;
@@ -1112,7 +1126,8 @@ void Renderer::State::updateTargets(){
 }
 
 namespace {
-void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nullptr,size_t map=0) {
+void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nullptr,
+               size_t map=0,VkOffset2D origin={}) {
     auto layout=target.aspect==VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                                                         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     if(target.layout==layout) barrier(cmd,target,layout,layout,0,1);
@@ -1123,13 +1138,16 @@ void beginPass(VkCommandBuffer cmd,VkExtent2D size,Image& target,Image* depth=nu
     VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     info.renderPass=target.pass;
     info.framebuffer=target.framebuffers[map];
-    info.renderArea.extent=size;
+    // On Adreno 650 a nonzero FDM render area origin leaves stale strips
+    // in the first tiles. Clear from (0,0) but draw only the active scene.
+    info.renderArea.extent={size.width+uint32_t(origin.x),size.height+uint32_t(origin.y)};
     info.clearValueCount=depth ? 2 : 1;
     info.pClearValues=clear;
     vkCmdBeginRenderPass(cmd,&info,VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport viewport{0,0,float(size.width),float(size.height),0,1};
+    VkViewport viewport{float(origin.x),float(origin.y),float(size.width),float(size.height),0,1};
     vkCmdSetViewport(cmd,0,1,&viewport);
-    vkCmdSetScissor(cmd,0,1,&info.renderArea);
+    VkRect2D rect{origin,size};
+    vkCmdSetScissor(cmd,0,1,&rect);
 }
 }
 // The sun and architecture are stationary. A depth-only pass once per
@@ -1147,7 +1165,7 @@ void Renderer::State::castShadows(VkCommandBuffer cmd){
 }
 uint32_t Renderer::State::renderScene(VkCommandBuffer cmd,std::span<const Camera> cameras,VkDescriptorSet set){
     uint32_t draws=0;
-    beginPass(cmd,sceneSize,color,&depth,mapIndex);
+    beginPass(cmd,sceneSize,color,&depth,mapIndex,sceneOrigin);
     // Multiview clears bound state at both boundaries of its subpass.
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&set,0,nullptr);
     VkDeviceSize offset=0;
@@ -1267,7 +1285,7 @@ void Renderer::State::updateOverlay(VkCommandBuffer cmd,Eye& frame,const Overlay
 
 FrameUniforms Renderer::State::uniforms(const Camera& camera,float time,const Overlay* overlay,
                                          uint32_t eye,const Camera* other,float fade) {
-    auto& [previous,previousArc,previousArea]=lenses[eye];
+    auto& [previous,previousArc,previousArea,previousOrigin]=lenses[eye];
     float aspect=float(extent.width)/extent.height;
     auto tan=camera.tangents(aspect);
     bool linearOutput=stereo || outputFormat==VK_FORMAT_B8G8R8A8_SRGB || outputFormat==VK_FORMAT_R8G8B8A8_SRGB;
@@ -1285,7 +1303,8 @@ FrameUniforms Renderer::State::uniforms(const Camera& camera,float time,const Ov
         vec4(sceneSize.width,sceneSize.height,extent.width,extent.height),
         vec4(historyWeight,mobileGraphics ? float(config.foveated) : config.grain,sharpness,linearOutput?1.f:0.f),
         vec4(jitter,float(frameNumber%64),camera.shiftX),
-        vec4(area,previousArea)
+        vec4(area,previousArea),
+        vec4(sceneOrigin.x,sceneOrigin.y,previousOrigin)
     };
     if(overlay) {
         data.uiRect=vec4(overlay->x,overlay->y,overlay->width,overlay->height);
@@ -1336,6 +1355,7 @@ FrameUniforms Renderer::State::uniforms(const Camera& camera,float time,const Ov
                                         plane(light,meridian()?5200.f:2100.f,.5f),vec4(0,0,0,1)));
     previous=data.clip;
     previousArea=area;
+    previousOrigin=vec2(sceneOrigin.x,sceneOrigin.y)/vec2(capacity.width,capacity.height);
     return data;
 }
 
@@ -1367,6 +1387,7 @@ bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std:
     sceneSize=scaledExtent(resolution.scale());
     if(config.foveated) {
         if(maps.front().layout==VK_IMAGE_LAYOUT_UNDEFINED) uploadMaps(frame.cmd,cameras);
+        sceneOrigin=viewportOrigin(sceneSize);
         mapIndex=resolution.scale()==allocatedScale ? maps.size()-1 :
                  size_t(std::round((resolution.scale()-.5f)*32.f));
     }
@@ -1415,7 +1436,8 @@ bool Renderer::State::draw(std::span<const Camera> cameras,float time,const std:
 
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&eye.set,0,nullptr);
         auto fullscreen=[&](VkPipeline pipeline,Image& target,VkExtent2D size) {
-            beginPass(cmd,size,target,nullptr,pipeline==atmosphere ? mapIndex : 0);
+            if(pipeline==atmosphere) beginPass(cmd,size,target,nullptr,mapIndex,sceneOrigin);
+            else beginPass(cmd,size,target);
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
             vkCmdDraw(cmd,3,1,0,0);
             vkCmdEndRenderPass(cmd);

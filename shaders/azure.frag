@@ -85,9 +85,9 @@ vec3 sea(vec3 p,float dist,float coast) {
 // Trace a single stroke on the nearer side of each discontinuity. A
 // second difference rejects foreshortened floors and other smooth slopes.
 float outline(ivec2 pixel,float depth,float tag,vec3 pos,float coast){
-    ivec2 end=ivec2(cam.resolution.xy)-1;
-    ivec2 l=max(pixel-ivec2(1,0),ivec2(0)),r=min(pixel+ivec2(1,0),end);
-    ivec2 t=max(pixel-ivec2(0,1),ivec2(0)),b=min(pixel+ivec2(0,1),end);
+    ivec2 start=ivec2(cam.viewportOrigin.xy),end=start+ivec2(cam.resolution.xy)-1;
+    ivec2 l=max(pixel-ivec2(1,0),start),r=min(pixel+ivec2(1,0),end);
+    ivec2 t=max(pixel-ivec2(0,1),start),b=min(pixel+ivec2(0,1),end);
     vec4 z=vec4(texelFetch(depthImage,l,0).x,texelFetch(depthImage,r,0).x,
                 texelFetch(depthImage,t,0).x,texelFetch(depthImage,b,0).x);
     vec2 edge=2.-(z.xz+z.yw)/depth;

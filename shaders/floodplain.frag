@@ -94,7 +94,7 @@ vec3 flood(vec3 d,vec3 p,float dist,vec3 base,float raw) {
     float rough=(.4+.68*basin.r)*(.6+.4*smoothstep(.2,.6,ripple.a));
     vec2 offset=slope*vec2(.014,.059)*rough;
     vec2 t=clamp(uv+offset,.0001,.9999);
-    ivec2 px=ivec2(t*cam.resolution.xy);
+    ivec2 px=ivec2(t*cam.resolution.xy)+ivec2(cam.viewportOrigin.xy);
     float tap=texelFetch(depthImage,px,0).x;
     vec3 ray=viewRay(t);
     // Keep a foreground object from leaking into its own reflection.

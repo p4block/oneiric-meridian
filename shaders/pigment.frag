@@ -6,7 +6,8 @@ layout(binding=7) uniform sampler2D depthImage;
 #include "pigment.glsl"
 
 void main() {
-    float raw=texelFetch(depthImage,ivec2(uv*cam.resolution.xy),0).r;
+    ivec2 pixel=ivec2(uv*cam.resolution.xy)+ivec2(cam.viewportOrigin.xy);
+    float raw=texelFetch(depthImage,pixel,0).r;
     vec3 ray=viewRay(uv);
     float dist=length(ray)*(.048/max(raw,.000001));
     float parallax;

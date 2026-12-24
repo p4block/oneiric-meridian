@@ -207,7 +207,7 @@ void main(){
     vec3 geometric=cross(dFdx(p),dFdy(p));
 #ifdef WORLDS_MOBILE
     // Keep the depth for the storm pass, but don't shade hidden material.
-    vec3 ray=viewRay(gl_FragCoord.xy/cam.resolution.xy);
+    vec3 ray=viewRay((gl_FragCoord.xy-cam.viewportOrigin.xy)/cam.resolution.xy);
     float len=length(ray);
     if(aerialDistance(len*(.048/max(gl_FragCoord.z,.000001)),ray.y/len)>veilEnd+6.) {
         paint=vec4(0.,0.,0.,1.);

@@ -60,6 +60,13 @@ void projection() {
     }
 }
 void foveation() {
+    require(Foveation::inset(1504,752)==192,"Half-scale fovea crosses Adreno tiles");
+    for(uint32_t side:{751u,1503u,1504u,1536u,2048u}) {
+        for(uint32_t active=side/2;active<=side;++active) {
+            int offset=Foveation::inset(side,active);
+            require(offset>=0 && offset%16==0 && active+offset<=side,"Viewport exceeds backing image");
+        }
+    }
     Pilot pilot;
     TrackingRig rig;
     auto views=sample({0,1.66f,0});
@@ -77,9 +84,10 @@ void foveation() {
             vec2 dir(cosf(tau*i/32),sinf(tau*i/32));
             auto uv=center+.42f*dir/map.lenses[e].span;
             require(map.rate(uv,vec2(0))==0,"Coarse fragments inside the protected angle");
-            for(float size:{752.f,1034.f,1316.f,1504.f}) {
-                vec2 tile=vec2(32.f/size);
-                vec2 midpoint=(glm::floor(uv/tile)+.5f)*tile;
+            for(uint32_t size=752;size<=1504;size+=47) {
+                vec2 tile=vec2(16.f/size);
+                vec2 offset=vec2(float(Foveation::inset(1504,size))/size);
+                vec2 midpoint=(glm::floor((uv+offset)/tile)+.5f)*tile-offset;
                 require(map.rate(midpoint,tile*.5f)==0,"Adaptive scale moved the fovea");
             }
         }
