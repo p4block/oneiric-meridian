@@ -2,13 +2,15 @@
 // Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
 // SPDX-License-Identifier: BSD-3-Clause. See licenses/sgsr.txt.
 
+// Keep the entire filter in float32. RelaxedPrecision on the original
+// XR2 can corrupt tap weights, causing a checkerboard on high contrast edges.
 precision highp float;
 precision highp int;
 // Lanczos approximation. Return the weight and its contribution to luma.
-mediump vec2 sgsrTap(mediump float x,mediump float y,mediump float contrast,mediump float scale) {
-    mediump float t=(x*x+y*y)*.55+clamp(abs(contrast)*scale,0.,1.);
-    mediump float a=t-4.;
-    mediump float w=(t*a-a)*(a*a);
+vec2 sgsrTap(float x,float y,float contrast,float scale) {
+    float t=(x*x+y*y)*.55+clamp(abs(contrast)*scale,0.,1.);
+    float a=t-4.;
+    float w=(t*a-a)*(a*a);
     return vec2(w,w*contrast);
 }
 
@@ -34,20 +36,20 @@ vec3 sgsr(vec2 pixel) {
        any(greaterThan(origin,cam.resolution.xy-vec2(3,2)))) return rgb;
     vec2 stepUV=cam.activeArea.xy/cam.resolution.xy;
     vec2 st=origin*stepUV;
-    mediump vec4 l=textureGather(resolved,st,1);
-    mediump float edge=abs(l.z-l.y)+abs(rgb.g-l.y)+abs(rgb.g-l.z);
+    vec4 l=textureGather(resolved,st,1);
+    float edge=abs(l.z-l.y)+abs(rgb.g-l.y)+abs(rgb.g-l.z);
     if(edge<=4./255.) return rgb;
 
-    mediump vec4 r=textureGather(resolved,st+stepUV*vec2(2,0),1);
-    mediump vec4 v=vec4(textureGather(resolved,st+stepUV*vec2(1,-1),1).wz,
+    vec4 r=textureGather(resolved,st+stepUV*vec2(2,0),1);
+    vec4 v=vec4(textureGather(resolved,st+stepUV*vec2(1,-1),1).wz,
                         textureGather(resolved,st+stepUV,1).yx);
-    mediump float mean=(l.y+l.z+r.x+r.w)*.25;
+    float mean=(l.y+l.z+r.x+r.w)*.25;
     l-=mean;
     r-=mean;
     v-=mean;
-    mediump float scale=2.181818/max(dot(abs(l)+abs(r)+abs(v),vec4(1)),.0001);
-    mediump vec2 p=grid-origin;
-    mediump vec2 sum=sgsrTap(p.x,p.y+1.,v.x,scale);
+    float scale=2.181818/max(dot(abs(l)+abs(r)+abs(v),vec4(1)),.0001);
+    vec2 p=grid-origin;
+    vec2 sum=sgsrTap(p.x,p.y+1.,v.x,scale);
     sum+=sgsrTap(p.x-1.,p.y+1.,v.y,scale);
     sum+=sgsrTap(p.x-1.,p.y-2.,v.z,scale);
     sum+=sgsrTap(p.x,p.y-2.,v.w,scale);
@@ -59,8 +61,8 @@ vec3 sgsr(vec2 pixel) {
     sum+=sgsrTap(p.x-2.,p.y-1.,r.y,scale);
     sum+=sgsrTap(p.x-2.,p.y,r.z,scale);
     sum+=sgsrTap(p.x-1.,p.y,r.w,scale);
-    mediump float lo=min(min(l.y,l.z),min(r.x,r.w));
-    mediump float hi=max(max(l.y,l.z),max(r.x,r.w));
-    mediump float sharpened=clamp(2.*sum.y/max(sum.x,.0001),lo,hi);
+    float lo=min(min(l.y,l.z),min(r.x,r.w));
+    float hi=max(max(l.y,l.z),max(r.x,r.w));
+    float sharpened=clamp(2.*sum.y/max(sum.x,.0001),lo,hi);
     return rgb+strength*clamp(sharpened-(rgb.g-mean),-23./255.,23./255.);
 }
